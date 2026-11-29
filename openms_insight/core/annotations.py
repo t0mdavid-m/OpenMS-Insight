@@ -131,7 +131,14 @@ def clean_version(version: Any) -> dict[str, Any]:
             item["text"] = str(item.get("text", ""))[:200]
             cleaned.append(item)
         out["labels"] = cleaned
-    for key in ("fragment_colors", "fragment_marks", "inset", "view", "label_format", "selections"):
+    for key in (
+        "fragment_colors",
+        "fragment_marks",
+        "inset",
+        "view",
+        "label_format",
+        "selections",
+    ):
         value = version.get(key)
         if isinstance(value, dict):
             out[key] = value
@@ -226,7 +233,9 @@ class AnnotationStore:
             doc["active"] = name
             return True, self._write(scope, spectrum, doc, client)
 
-    def select(self, scope: str, spectrum: Any, name: str, client: str | None = None) -> dict[str, Any]:
+    def select(
+        self, scope: str, spectrum: Any, name: str, client: str | None = None
+    ) -> dict[str, Any]:
         """Make ``name`` the active version (an unknown name changes nothing)."""
         with _LOCK:
             doc = self.load(scope, spectrum)
@@ -258,7 +267,12 @@ class AnnotationStore:
             return self._write(scope, spectrum, doc, client)
 
     def rename(
-        self, scope: str, spectrum: Any, name: str, new_name: str, client: str | None = None
+        self,
+        scope: str,
+        spectrum: Any,
+        name: str,
+        new_name: str,
+        client: str | None = None,
     ) -> dict[str, Any]:
         with _LOCK:
             doc = self.load(scope, spectrum)
@@ -273,7 +287,9 @@ class AnnotationStore:
                 doc["active"] = new_name
             return self._write(scope, spectrum, doc, client)
 
-    def delete(self, scope: str, spectrum: Any, name: str, client: str | None = None) -> dict[str, Any]:
+    def delete(
+        self, scope: str, spectrum: Any, name: str, client: str | None = None
+    ) -> dict[str, Any]:
         """Remove a version; the last one gone, the file is removed too."""
         with _LOCK:
             doc = self.load(scope, spectrum)
@@ -290,7 +306,9 @@ class AnnotationStore:
                 doc["active"] = next(iter(doc["versions"]))
             return self._write(scope, spectrum, doc, client)
 
-    def reset(self, scope: str, spectrum: Any, client: str | None = None) -> dict[str, Any]:
+    def reset(
+        self, scope: str, spectrum: Any, client: str | None = None
+    ) -> dict[str, Any]:
         """Show the default annotation: an empty version named "Default".
 
         The user's versions stay; an existing "Default" is emptied.
@@ -304,7 +322,9 @@ class AnnotationStore:
             doc["active"] = DEFAULT_VERSION
             return self._write(scope, spectrum, doc, client)
 
-    def apply(self, scope: str, spectrum: Any, event: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
+    def apply(
+        self, scope: str, spectrum: Any, event: dict[str, Any]
+    ) -> tuple[bool, dict[str, Any]]:
         """Apply an action the editor sent. Returns (changed, document)."""
         action = event.get("action")
         name = str(event.get("name") or "")
@@ -324,7 +344,9 @@ class AnnotationStore:
         elif action == "create":
             doc = self.create(scope, spectrum, name, event.get("copy_of"), client)
         elif action == "rename":
-            doc = self.rename(scope, spectrum, name, str(event.get("new_name") or ""), client)
+            doc = self.rename(
+                scope, spectrum, name, str(event.get("new_name") or ""), client
+            )
         elif action == "delete":
             doc = self.delete(scope, spectrum, name, client)
         elif action == "reset":

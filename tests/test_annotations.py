@@ -153,7 +153,9 @@ def test_versions_keep_and_restore_linked_selections(tmp_path, mock_streamlit):
     kept = store.load("deconvolved", 2)["versions"]["A"]["selections"]
     assert kept == {"proteoform": 7, "go_terms": ["GO:1", "GO:2"]}
 
-    view._handle_event({"type": "annotation", "action": "create", "spectrum": "2", "name": "B"})
+    view._handle_event(
+        {"type": "annotation", "action": "create", "spectrum": "2", "name": "B"}
+    )
     state.set_selection("proteoform", 9)
     state.set_selection("go_terms", ["GO:3"])
     assert view._handle_event(
@@ -188,7 +190,9 @@ def test_writer_is_recorded_as_client(tmp_path):
         "deconv", "7", {"action": "save", "name": "A", "version": {}, "client": "tab-1"}
     )
     assert changed and doc["client"] == "tab-1"
-    changed, doc = store.apply("deconv", "7", {"action": "create", "name": "B", "client": "tab-2"})
+    changed, doc = store.apply(
+        "deconv", "7", {"action": "create", "name": "B", "client": "tab-2"}
+    )
     assert changed and doc["client"] == "tab-2"
     assert store.load("deconv", "7")["client"] == "tab-2"
 
@@ -198,7 +202,9 @@ def test_a_tab_is_never_refused_its_own_save(tmp_path):
     store.save("deconv", "7", "A", {}, base_revision=0, client="tab-1")
     store.save("deconv", "7", "A", {}, base_revision=1, client="tab-1")
     # The tab saved again before the document came back: still its own write
-    ok, doc = store.save("deconv", "7", "A", {"labels": [label(5.0)]}, base_revision=1, client="tab-1")
+    ok, doc = store.save(
+        "deconv", "7", "A", {"labels": [label(5.0)]}, base_revision=1, client="tab-1"
+    )
     assert ok and doc["revision"] == 3
     # Another tab with the same stale revision is refused
     ok, doc = store.save("deconv", "7", "A", {}, base_revision=1, client="tab-2")

@@ -16,7 +16,10 @@ def test_filters_and_interactivity_without_pagination():
 
 def test_filter_groups_of_each_side():
     component = SimpleNamespace(
-        get_validation_filter_groups=lambda: [({"top": "a"}, {}), ({"bottom": "b"}, {})],
+        get_validation_filter_groups=lambda: [
+            ({"top": "a"}, {}),
+            ({"bottom": "b"}, {}),
+        ],
         _interactivity=None,
     )
     assert _link_identifiers(component) == ["top", "bottom"]

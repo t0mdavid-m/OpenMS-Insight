@@ -518,7 +518,11 @@ def _link_identifiers(component: "BaseComponent") -> list[str]:
     for filters, _defaults in _get_validation_filter_groups(component):
         found.extend(filters or {})
     found.extend(getattr(component, "_interactivity", None) or {})
-    return [i for i in dict.fromkeys(found) if isinstance(i, str) and not i.endswith("_page")]
+    return [
+        i
+        for i in dict.fromkeys(found)
+        if isinstance(i, str) and not i.endswith("_page")
+    ]
 
 
 def _apply_auto_selection(
