@@ -70,6 +70,30 @@ export interface InsetOptions {
   show_mods: boolean
 }
 
+/** A fragment ion the user assigned to a peak by hand. */
+export interface AddedFragment {
+  id: string
+  /** e.g. 'b12' or 'y7-H2O' */
+  name: string
+  kind: FragmentKind
+  /** The mass (axis 'mass') or m/z (axis 'mz') of the peak */
+  x: number
+  axis: 'mass' | 'mz'
+  /** Charge of a fragment on a raw peak */
+  charge?: number
+}
+
+/** How the user changed the fragment ions the sequence view matched. */
+export interface FragmentEdits {
+  /** Ion types not shown, e.g. ['a', 'z+1'] */
+  hidden_types?: string[]
+  /** Ions not shown, by name */
+  hidden?: string[]
+  /** New names of ions, by their matched name */
+  renamed?: Record<string, string>
+  added?: AddedFragment[]
+}
+
 export interface AnnotationVersion {
   labels?: AnnotationLabel[]
   fragment_colors?: Partial<Record<FragmentKind, string>>
@@ -77,6 +101,7 @@ export interface AnnotationVersion {
   inset?: Partial<InsetOptions>
   view?: { x?: [number, number] | null; y?: [number, number] | null }
   label_format?: Partial<LabelFormat>
+  fragment_edits?: FragmentEdits
   created?: string
   updated?: string
 }
@@ -355,4 +380,66 @@ export function sequenceInset(
   n.forEach((k) => tick(k, 'N'))
   c.forEach((k) => tick(k, 'C'))
   return { shapes, annotations }
+}
+
+const PROTON_MASS = 1.007276
+
+/** The ion type of a fragment name: its letters before the number ('y12' -> 'y'). */
+export function ionTypeOf(name: string): string {
+  const match = /^([A-Za-z]+)/.exec(name.trim())
+  return match ? match[1] : name
+}
+
+/** Kind of an ion type: a, b, c are N-terminal, x, y, z C-terminal, others internal. */
+export function kindOfType(type: string): FragmentKind {
+  const letter = type.trim().charAt(0).toLowerCase()
+  if ('abc'.includes(letter) && letter) return 'N'
+  if ('xyz'.includes(letter) && letter) return 'C'
+  return 'I'
+}
+
+export function newFragmentId(): string {
+  return `f${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
+}
+
+/**
+ * The fragment ions shown: the matched ones without the hidden types and ions,
+ * renamed, and those the user added, placed on the masses of the spectrum (an
+ * added ion on a mass marks it when one lies within 10 ppm).
+ */
+export function editFragments(
+  fragments: MatchedFragmentIon[],
+  edits: FragmentEdits | undefined,
+  masses: number[],
+): MatchedFragmentIon[] {
+  if (!edits) return fragments
+  const hiddenTypes = new Set(edits.hidden_types || [])
+  const hidden = new Set(edits.hidden || [])
+  const renamed = edits.renamed || {}
+  const shown: MatchedFragmentIon[] = []
+  for (const fragment of fragments) {
+    if (hiddenTypes.has(fragment.ion || ionTypeOf(fragment.name)) || hidden.has(fragment.name)) continue
+    const name = renamed[fragment.name]
+    shown.push(name ? { ...fragment, name } : fragment)
+  }
+  for (const added of edits.added || []) {
+    if (!added.name || !Number.isFinite(added.x)) continue
+    const ion = ionTypeOf(added.name)
+    if (added.axis === 'mz') {
+      const charge = Math.max(1, Math.round(added.charge || 1))
+      shown.push({
+        name: added.name,
+        ion,
+        kind: added.kind,
+        mass: (added.x - PROTON_MASS) * charge,
+        massIndex: null,
+        charge,
+        mz: added.x,
+      })
+    } else {
+      const index = peakAt(masses, added.x, 10)
+      shown.push({ name: added.name, ion, kind: added.kind, mass: added.x, massIndex: index >= 0 ? index : null })
+    }
+  }
+  return shown
 }

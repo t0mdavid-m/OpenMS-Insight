@@ -5,6 +5,7 @@ import json
 import polars as pl
 
 from openms_insight import AnnotationStore, DeconvolvedSpectrum
+from openms_insight.core.annotations import clean_version
 
 
 def label(mass, text="y12"):
@@ -229,3 +230,15 @@ def test_pending_edit_is_saved_before_switching_version(tmp_path):
     doc = store.load("deconvolved", 2)
     assert doc["active"] == "A"
     assert doc["versions"]["B"]["labels"][0]["mass"] == 2000.0
+
+
+def test_fragment_edits_are_kept(tmp_path):
+    edits = {
+        "hidden_types": ["a"],
+        "hidden": ["y12"],
+        "renamed": {"b7": "b7*"},
+        "added": [{"id": "f1", "name": "b9", "kind": "N", "x": 1023.5, "axis": "mass"}],
+    }
+    assert clean_version({"fragment_edits": edits, "junk": 1}) == {
+        "fragment_edits": edits
+    }

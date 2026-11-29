@@ -9,6 +9,8 @@
       :raw-peaks="isMzMode"
       :default-colors="baseFragmentColors"
       :has-sequence="!!fragmentMatches?.proteoform"
+      :fragments="fragmentMatches?.fragments || []"
+      :picked-peak="pickedPeak"
       :text-color="theme?.textColor || '#262730'"
     >
       <div :id="id" class="plot-container" :style="{ minHeight: `${layout.height}px` }"></div>
@@ -43,7 +45,7 @@ import Plotly from '@/plotly/basic'
 import { Streamlit, type Theme } from 'streamlit-component-lib'
 import { useStreamlitDataStore } from '@/stores/streamlit-data'
 import { useSelectionStore } from '@/stores/selection'
-import type { DeconvolvedSpectrumComponentArgs, FragmentMatches } from '@/types/component'
+import type { DeconvolvedSpectrumComponentArgs, FragmentMatches, MatchedFragmentIon } from '@/types/component'
 import {
   fragmentMarks,
   matchesSpectrum,
@@ -70,6 +72,7 @@ import { useAnnotationDocument } from '@/composables/useAnnotationDocument'
 import { fullscreen } from '@/utils/fullscreen'
 import { staged, stageMain } from '@/utils/stage'
 import {
+  editFragments,
   formatLabel,
   insetOf,
   labelFormatOf,
@@ -285,6 +288,8 @@ export default defineComponent({
       drilledDown: false,
       // Annotation editor (full screen)
       editorTool: 'select' as AnnotationTool,
+      // The peak picked with the fragment ion tool, to assign an ion to
+      pickedPeak: null as { x: number; axis: 'mass' | 'mz'; charge?: number } | null,
       selectedLabelId: null as string | null,
       // Size of the plot area, for the sequence inset (pixels)
       plotSize: { width: 0, height: 0 },
@@ -448,14 +453,18 @@ export default defineComponent({
     hasFragmentMatches(): boolean {
       return (this.fragmentMatches?.fragments.length ?? 0) > 0
     },
+    /** The fragment ions shown: the matched ones as the user edited them */
+    shownFragments(): MatchedFragmentIon[] {
+      return editFragments(this.fragmentMatches?.fragments || [], this.version.fragment_edits, this.MassValues)
+    },
     /** Masses and raw peaks the fragment ions explain */
     fragmentMarks(): FragmentMarks | null {
       const matches = this.fragmentMatches
-      if (!matches || matches.fragments.length === 0) return null
+      if (!matches || this.shownFragments.length === 0) return null
       const intensities = this.row[this.args.massIntensityColumn]
       const peakIntensities = this.args.peakIntensityColumn ? this.row[this.args.peakIntensityColumn] : undefined
       return fragmentMarks(
-        matches,
+        { ...matches, fragments: this.shownFragments },
         this.MassValues,
         Array.isArray(intensities) ? (intensities as number[]) : [],
         this.MZValues,
@@ -1019,6 +1028,22 @@ export default defineComponent({
       }
     },
     /** The editor is shown: annotations stored, full screen, this view large */
+    /** The peak the fragment ion tool will assign an ion to */
+    pickedPeakShapes(): Record<string, unknown>[] {
+      if (!this.editorVisible || this.editorTool !== 'fragments' || !this.pickedPeak) return []
+      return [
+        {
+          type: 'line',
+          xref: 'x',
+          yref: 'paper',
+          x0: this.pickedPeak.x,
+          x1: this.pickedPeak.x,
+          y0: 0,
+          y1: 1,
+          line: { color: '#ff7501', width: 1.5, dash: 'dot' },
+        },
+      ]
+    },
     editorVisible(): boolean {
       return (
         !!this.args.annotationEditor &&
@@ -1081,7 +1106,7 @@ export default defineComponent({
       if (!proteoform || !options.show) return { shapes: [], annotations: [] }
       return sequenceInset(
         residuesOf(proteoform.proforma, proteoform.sequence),
-        this.fragmentMatches?.fragments || [],
+        this.shownFragments,
         options,
         this.fragmentColors,
         this.plotSize,
@@ -1180,6 +1205,7 @@ export default defineComponent({
           ...this.annotationData.shapes,
           ...this.measureOverlay.shapes,
           ...this.insetDrawing.shapes,
+          ...this.pickedPeakShapes,
         ],
         annotations: [
           ...this.isolationWindowAnnotations,
@@ -1590,6 +1616,22 @@ export default defineComponent({
       }
       return { mz, intensity, ion }
     },
+    /** In the fragment ion tool a click picks the nearest mass or peak. */
+    pickPeakAt(x: number): void {
+      const xs = this.xColumnValues
+      if (xs.length === 0) return
+      let nearest = 0
+      for (let i = 1; i < xs.length; i++) {
+        if (Math.abs(xs[i] - x) < Math.abs(xs[nearest] - x)) nearest = i
+      }
+      const peak = xs[nearest]
+      if (!this.isMzMode) {
+        this.pickedPeak = { x: peak, axis: 'mass' }
+        return
+      }
+      const context = this.peakContext(nearest)
+      this.pickedPeak = { x: peak, axis: 'mz', charge: context.charges?.[0] }
+    },
     /** In the label tool a click labels the nearest mass or peak. */
     addLabelAt(x: number): void {
       const xs = this.xColumnValues
@@ -1682,6 +1724,12 @@ export default defineComponent({
       if (this.editorVisible && this.editorTool === 'label') {
         const x = eventData.points?.[0]?.x
         if (typeof x === 'number') this.addLabelAt(x)
+        return
+      }
+      // The fragment ion tool picks the peak to assign an ion to
+      if (this.editorVisible && this.editorTool === 'fragments') {
+        const x = eventData.points?.[0]?.x
+        if (typeof x === 'number') this.pickPeakAt(x)
         return
       }
       // In measure mode a click picks the nearest mass or peak, not a selection

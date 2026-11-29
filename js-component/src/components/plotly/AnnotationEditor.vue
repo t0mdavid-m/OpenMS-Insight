@@ -64,20 +64,34 @@
       <span v-if="state.notice.value" class="notice">{{ state.notice.value }}</span>
     </div>
     <div class="editor-body">
-      <div v-if="active" class="palette" role="toolbar" aria-label="Annotation tools">
-        <button
-          v-for="item in tools"
-          :key="item.id"
-          class="tool"
-          :class="{ on: tool === item.id }"
-          :title="item.title"
-          :aria-pressed="tool === item.id"
-          @click="pickTool(item.id)"
+      <div class="canvas" ref="canvas">
+        <slot />
+        <div
+          v-if="active"
+          class="palette"
+          role="toolbar"
+          aria-label="Annotation tools"
+          :style="{ left: `${palettePos.x}px`, top: `${palettePos.y}px` }"
         >
-          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path :d="item.icon" /></svg>
-        </button>
+          <div class="grip" title="Drag to move the tools" @pointerdown="startDrag">
+            <svg viewBox="0 0 24 8" width="20" height="8" aria-hidden="true">
+              <circle cx="6" cy="2" r="1.3" /><circle cx="12" cy="2" r="1.3" /><circle cx="18" cy="2" r="1.3" />
+              <circle cx="6" cy="6" r="1.3" /><circle cx="12" cy="6" r="1.3" /><circle cx="18" cy="6" r="1.3" />
+            </svg>
+          </div>
+          <button
+            v-for="item in tools"
+            :key="item.id"
+            class="tool"
+            :class="{ on: tool === item.id }"
+            :title="item.title"
+            :aria-pressed="tool === item.id"
+            @click="pickTool(item.id)"
+          >
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path :d="item.icon" /></svg>
+          </button>
+        </div>
       </div>
-      <div class="canvas"><slot /></div>
       <div v-if="active" class="properties">
         <!-- A label picked on the plot -->
         <section v-if="selectedLabel">
@@ -193,6 +207,87 @@
           </button>
         </section>
 
+        <!-- Which fragment ions the spectrum shows, their names, and ions of the user's own -->
+        <section v-else-if="tool === 'fragments'">
+          <h4>Fragment ions</h4>
+          <p v-if="!fragments.length && !added.length" class="hint">
+            Pick a proteoform in a linked sequence view to see its matched ions here, or click a peak to assign an
+            ion yourself.
+          </p>
+          <template v-if="ionTypes.length">
+            <span class="sub">Ion types</span>
+            <div class="types">
+              <label v-for="type in ionTypes" :key="type" class="check type">
+                <input
+                  type="checkbox"
+                  :checked="!hiddenTypes.includes(type)"
+                  @change="toggleType(type, ($event.target as HTMLInputElement).checked)"
+                />
+                {{ type }}
+              </label>
+            </div>
+          </template>
+          <template v-if="fragments.length">
+            <span class="sub">Matched ions ({{ fragments.length }})</span>
+            <input v-model="ionFilter" class="filter" placeholder="Find an ion, e.g. b12" />
+            <div class="ion-list">
+              <div v-for="(ion, i) in filteredIons" :key="`${ion.name}-${i}`" class="ion-row" :class="{ off: ionHidden(ion) }">
+                <input
+                  type="checkbox"
+                  :checked="!ionHidden(ion)"
+                  :disabled="hiddenTypes.includes(ion.ion || ionTypeOf(ion.name))"
+                  :title="`Show ${ion.name}`"
+                  @change="toggleIon(ion.name, ($event.target as HTMLInputElement).checked)"
+                />
+                <input
+                  class="ion-name"
+                  :value="renamed[ion.name] ?? ion.name"
+                  :title="`Name shown for ${ion.name}`"
+                  @change="renameIon(ion.name, ($event.target as HTMLInputElement).value)"
+                />
+                <span class="ion-mass">{{ ion.mass.toFixed(2) }}</span>
+              </div>
+            </div>
+          </template>
+          <span class="sub">Assign an ion to a peak</span>
+          <p v-if="!pickedPeak" class="hint">Click a peak on the spectrum.</p>
+          <template v-else>
+            <p class="hint">
+              Peak at {{ pickedPeak.x.toFixed(pickedPeak.axis === 'mz' ? 4 : 2) }}
+              {{ pickedPeak.axis === 'mz' ? 'm/z' : 'Da' }}
+            </p>
+            <div class="row">
+              <label class="field">
+                <span>Name</span>
+                <input v-model="newIon.name" placeholder="e.g. y7" @keydown.enter="addIon" />
+              </label>
+              <label v-if="pickedPeak.axis === 'mz'" class="field narrow">
+                <span>Charge</span>
+                <input v-model.number="newIon.charge" type="number" min="1" max="200" />
+              </label>
+            </div>
+            <label class="field">
+              <span>Kind</span>
+              <select v-model="newIon.kind" @change="newIon.kindTouched = true">
+                <option v-for="kind in kinds" :key="kind.id" :value="kind.id">{{ kind.name }}</option>
+              </select>
+            </label>
+            <button class="bar-button primary wide" :disabled="!newIon.name.trim()" @click="addIon">Add ion</button>
+          </template>
+          <template v-if="added.length">
+            <span class="sub">Your ions</span>
+            <div v-for="ion in added" :key="ion.id" class="ion-row">
+              <span class="ion-name own">{{ ion.name }}</span>
+              <span class="ion-mass">{{ ion.x.toFixed(2) }}{{ ion.axis === 'mz' ? ` (${ion.charge}+)` : '' }}</span>
+              <button class="icon-button" :title="`Remove ${ion.name}`" @click="removeIon(ion.id)">×</button>
+            </div>
+          </template>
+          <button v-if="draft.fragment_edits" class="bar-button wide" @click="change((v) => delete v.fragment_edits)">
+            Reset fragment ions
+          </button>
+          <p class="hint">These changes apply to this spectrum's marks, labels and sequence only.</p>
+        </section>
+
         <!-- The sequence inset -->
         <section v-else-if="tool === 'inset'">
           <h4>Sequence</h4>
@@ -242,8 +337,8 @@
         <section v-else>
           <h4>Select</h4>
           <p class="hint">
-            Click a label to change it, drag it to move it. Pick a tool on the left to add labels, colour the
-            fragment ions or place the sequence.
+            Click a label to change it, drag it to move it. Pick a tool in the floating toolbar to add labels, edit or
+            colour the fragment ions or place the sequence.
           </p>
           <p class="hint">Changes are saved by themselves, with the linked selections, as “{{ shownName }}”.</p>
         </section>
@@ -256,24 +351,37 @@
 import { defineComponent, nextTick, type PropType } from 'vue'
 import type { AnnotationDocumentState } from '@/composables/useAnnotationDocument'
 import type { FragmentKind } from '@/utils/fragmentIons'
+import type { MatchedFragmentIon } from '@/types/component'
 import {
   DEFAULT_VERSION_NAME,
   insetOf,
+  ionTypeOf,
+  kindOfType,
   labelFormatOf,
   marksOf,
+  newFragmentId,
   type AnnotationLabel,
+  type AddedFragment,
   type AnnotationVersion,
+  type FragmentEdits,
   type FragmentMarkOptions,
   type InsetOptions,
   type LabelFormat,
 } from '@/utils/annotationModel'
 import LabelFormatFields from './LabelFormatFields.vue'
 
-export type AnnotationTool = 'select' | 'label' | 'colors' | 'inset'
+export type AnnotationTool = 'select' | 'label' | 'fragments' | 'colors' | 'inset'
+
+const PALETTE_KEY = 'openms-insight-annotation-palette'
 
 const TOOLS: { id: AnnotationTool; title: string; icon: string }[] = [
   { id: 'select', title: 'Select and move', icon: 'M7 2l11 11h-6l3.5 7-2.5 1.2L9.5 14 7 17z' },
   { id: 'label', title: 'Label peaks', icon: 'M5 3h14v12h-6l-4 4v-4H5zM8 7v2h8V7zm0 3v2h5v-2z' },
+  {
+    id: 'fragments',
+    title: 'Fragment ions: show, rename or add',
+    icon: 'M4 20V9h2v11zm5 0V4h2v16zm5 0v-7h2v7zm5 0v-4h2v4zM14 3h7v2h-7zm2.5-1.5h2v5h-2z',
+  },
   {
     id: 'colors',
     title: 'Fragment ion colours',
@@ -281,6 +389,16 @@ const TOOLS: { id: AnnotationTool; title: string; icon: string }[] = [
   },
   { id: 'inset', title: 'Sequence', icon: 'M3 6h18v2H3zm0 5h18v2H3zm0 5h12v2H3zM17 15l4 2.5-4 2.5z' },
 ]
+
+function loadPalettePos(): { x: number; y: number } {
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(PALETTE_KEY) || 'null')
+    if (saved && Number.isFinite(saved.x) && Number.isFinite(saved.y)) return { x: saved.x, y: saved.y }
+  } catch {
+    // Storage may be unavailable
+  }
+  return { x: 70, y: 10 }
+}
 
 export default defineComponent({
   name: 'AnnotationEditor',
@@ -294,12 +412,50 @@ export default defineComponent({
     defaultColors: { type: Object as PropType<Record<FragmentKind, string>>, required: true },
     hasSequence: { type: Boolean, default: false },
     textColor: { type: String, default: '#262730' },
+    fragments: { type: Array as PropType<MatchedFragmentIon[]>, default: () => [] },
+    pickedPeak: {
+      type: Object as PropType<{ x: number; axis: 'mass' | 'mz'; charge?: number } | null>,
+      default: null,
+    },
   },
   emits: ['update:tool', 'update:selectedLabelId'],
   data() {
-    return { mode: '' as '' | 'new' | 'rename' | 'delete', nameDraft: '', tools: TOOLS }
+    return {
+      mode: '' as '' | 'new' | 'rename' | 'delete',
+      nameDraft: '',
+      tools: TOOLS,
+      palettePos: loadPalettePos(),
+      ionFilter: '',
+      newIon: { name: '', kind: 'C' as FragmentKind, charge: 1, kindTouched: false },
+    }
   },
   computed: {
+    edits(): FragmentEdits {
+      return this.draft.fragment_edits || {}
+    },
+    hiddenTypes(): string[] {
+      return this.edits.hidden_types || []
+    },
+    renamed(): Record<string, string> {
+      return this.edits.renamed || {}
+    },
+    added(): AddedFragment[] {
+      return this.edits.added || []
+    },
+    ionTypes(): string[] {
+      const types = new Set(this.fragments.map((f) => f.ion || ionTypeOf(f.name)))
+      for (const type of this.hiddenTypes) types.add(type)
+      return [...types].filter(Boolean).sort()
+    },
+    filteredIons(): MatchedFragmentIon[] {
+      const query = this.ionFilter.trim().toLowerCase()
+      const list = query
+        ? this.fragments.filter(
+            (f) => f.name.toLowerCase().includes(query) || (this.renamed[f.name] || '').toLowerCase().includes(query),
+          )
+        : this.fragments
+      return list.slice(0, 300)
+    },
     draft(): AnnotationVersion {
       return this.state.draft.value
     },
@@ -356,6 +512,12 @@ export default defineComponent({
     },
   },
   watch: {
+    pickedPeak(peak: { charge?: number } | null) {
+      if (peak?.charge) this.newIon.charge = peak.charge
+    },
+    'newIon.name'(name: string) {
+      if (!this.newIon.kindTouched && name.trim()) this.newIon.kind = kindOfType(ionTypeOf(name.trim()))
+    },
     active(on: boolean) {
       if (!on) {
         this.mode = ''
@@ -363,7 +525,99 @@ export default defineComponent({
       }
     },
   },
+  beforeUnmount() {
+    window.removeEventListener('pointermove', this.onDrag)
+    window.removeEventListener('pointerup', this.endDrag)
+  },
   methods: {
+    ionTypeOf,
+    /** The toolbar floats over the plot; its grip moves it, kept inside the plot */
+    startDrag(event: PointerEvent) {
+      event.preventDefault()
+      const start = { x: event.clientX, y: event.clientY, left: this.palettePos.x, top: this.palettePos.y }
+      ;(this as unknown as { dragStart: typeof start }).dragStart = start
+      window.addEventListener('pointermove', this.onDrag)
+      window.addEventListener('pointerup', this.endDrag)
+    },
+    onDrag(event: PointerEvent) {
+      const start = (this as unknown as { dragStart?: { x: number; y: number; left: number; top: number } }).dragStart
+      if (!start) return
+      const canvas = this.$refs.canvas as HTMLElement | undefined
+      const palette = canvas?.querySelector('.palette') as HTMLElement | null
+      const maxX = canvas && palette ? canvas.clientWidth - palette.offsetWidth : Infinity
+      const maxY = canvas && palette ? canvas.clientHeight - palette.offsetHeight : Infinity
+      this.palettePos = {
+        x: Math.max(0, Math.min(maxX, start.left + event.clientX - start.x)),
+        y: Math.max(0, Math.min(maxY, start.top + event.clientY - start.y)),
+      }
+    },
+    endDrag() {
+      window.removeEventListener('pointermove', this.onDrag)
+      window.removeEventListener('pointerup', this.endDrag)
+      ;(this as unknown as { dragStart?: unknown }).dragStart = undefined
+      try {
+        window.localStorage.setItem(PALETTE_KEY, JSON.stringify(this.palettePos))
+      } catch {
+        // Storage may be unavailable; the toolbar then starts at its default place
+      }
+    },
+    setEdits(mutator: (edits: FragmentEdits) => void, key?: string) {
+      this.change((v) => {
+        const edits: FragmentEdits = JSON.parse(JSON.stringify(v.fragment_edits || {}))
+        mutator(edits)
+        const empty =
+          !edits.hidden_types?.length &&
+          !edits.hidden?.length &&
+          !Object.keys(edits.renamed || {}).length &&
+          !edits.added?.length
+        if (empty) delete v.fragment_edits
+        else v.fragment_edits = edits
+      }, key)
+    },
+    toggleType(type: string, show: boolean) {
+      this.setEdits((e) => {
+        const set = new Set(e.hidden_types || [])
+        if (show) set.delete(type)
+        else set.add(type)
+        e.hidden_types = [...set]
+      })
+    },
+    ionHidden(ion: MatchedFragmentIon): boolean {
+      return this.hiddenTypes.includes(ion.ion || ionTypeOf(ion.name)) || (this.edits.hidden || []).includes(ion.name)
+    },
+    toggleIon(name: string, show: boolean) {
+      this.setEdits((e) => {
+        const set = new Set(e.hidden || [])
+        if (show) set.delete(name)
+        else set.add(name)
+        e.hidden = [...set]
+      })
+    },
+    renameIon(name: string, value: string) {
+      const text = value.trim()
+      this.setEdits((e) => {
+        const renamed = { ...(e.renamed || {}) }
+        if (!text || text === name) delete renamed[name]
+        else renamed[name] = text
+        e.renamed = renamed
+      })
+    },
+    addIon() {
+      const peak = this.pickedPeak
+      const name = this.newIon.name.trim()
+      if (!peak || !name) return
+      const ion: AddedFragment = { id: newFragmentId(), name, kind: this.newIon.kind, x: peak.x, axis: peak.axis }
+      if (peak.axis === 'mz') ion.charge = Math.max(1, Math.round(this.newIon.charge || 1))
+      this.setEdits((e) => {
+        e.added = [...(e.added || []), ion]
+      })
+      this.newIon = { name: '', kind: 'C', charge: this.newIon.charge, kindTouched: false }
+    },
+    removeIon(id: string) {
+      this.setEdits((e) => {
+        e.added = (e.added || []).filter((ion) => ion.id !== id)
+      })
+    },
     /** A tool other than select or label shows its own settings, not the picked label's */
     pickTool(id: string) {
       if (id !== 'select' && id !== 'label') this.$emit('update:selectedLabelId', null)
@@ -447,6 +701,7 @@ export default defineComponent({
   min-width: 0;
 }
 .canvas {
+  position: relative;
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -539,12 +794,78 @@ select option {
   font-weight: 600;
 }
 .palette {
+  position: absolute;
+  z-index: 5;
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 6px 4px;
-  border-right: 1px solid var(--editor-line);
+  padding: 4px 5px 6px;
+  border: 1px solid var(--editor-line);
+  border-radius: 10px;
   background: var(--editor-panel);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.22);
+}
+.grip {
+  display: grid;
+  place-items: center;
+  height: 12px;
+  cursor: grab;
+  opacity: 0.55;
+  touch-action: none;
+}
+.grip:active {
+  cursor: grabbing;
+}
+.grip svg {
+  fill: currentColor;
+}
+.sub {
+  display: block;
+  margin: 10px 0 4px;
+  font-weight: 600;
+  opacity: 0.8;
+}
+.types {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 12px;
+}
+.check.type {
+  margin: 2px 0;
+}
+.filter {
+  width: 100%;
+  box-sizing: border-box;
+}
+.ion-list {
+  max-height: 220px;
+  overflow-y: auto;
+  margin-top: 4px;
+  border: 1px solid var(--editor-line);
+  border-radius: 4px;
+  padding: 2px 4px;
+}
+.ion-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+}
+.ion-row.off .ion-name {
+  opacity: 0.45;
+  text-decoration: line-through;
+}
+input.ion-name {
+  width: 80px;
+}
+.ion-name.own {
+  flex: 1;
+  font-weight: 600;
+}
+.ion-mass {
+  margin-left: auto;
+  opacity: 0.65;
+  font-variant-numeric: tabular-nums;
 }
 .tool {
   width: 34px;

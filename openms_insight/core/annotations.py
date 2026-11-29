@@ -27,7 +27,11 @@ A document holds named *versions* of the annotation, one of them active::
           "inset": {"show": true, "x": 0.62, "y": 0.06, "width": 0.34,
                     "residues_per_row": 25, "font": 12, "style": "boxes",
                     "show_mods": true},
-          "view": {"x": [lo, hi], "y": null}
+          "view": {"x": [lo, hi], "y": null},
+          "fragment_edits": {"hidden_types": ["a"], "hidden": ["y12"],
+                             "renamed": {"b7": "b7*"},
+                             "added": [{"id", "name", "kind", "x", "axis",
+                                        "charge"}]}
         }
       }
     }
@@ -64,6 +68,7 @@ VERSION_KEYS = (
     "inset",
     "view",
     "label_format",
+    "fragment_edits",
 )
 LABEL_KEYS = (
     "id",
@@ -138,6 +143,7 @@ def clean_version(version: Any) -> dict[str, Any]:
         "view",
         "label_format",
         "selections",
+        "fragment_edits",
     ):
         value = version.get(key)
         if isinstance(value, dict):
