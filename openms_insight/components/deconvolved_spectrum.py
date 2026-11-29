@@ -578,12 +578,27 @@ class DeconvolvedSpectrum(BaseComponent):
 
         state_manager = get_render_state_manager()
         action = event.get("action")
-        if action == "save":
-            version = dict(event.get("version") or {})
+
+        def with_selections(save: dict[str, Any]) -> dict[str, Any]:
+            version = dict(save.get("version") or {})
             version["selections"] = snapshot_selections(
                 state_manager.get_all_selections(), self._annotation_skip()
             )
-            event = {**event, "version": version}
+            return {**save, "version": version}
+
+        pending = event.get("pending")
+        if action != "save" and isinstance(pending, dict):
+            # An edit not yet saved when another version was picked: saved
+            # first, in the same event
+            store.apply(
+                self._annotation_scope,
+                spectrum,
+                with_selections(
+                    {**pending, "action": "save", "client": event.get("client")}
+                ),
+            )
+        if action == "save":
+            event = with_selections(event)
         changed, doc = store.apply(self._annotation_scope, spectrum, event)
         if action == "save":
             # Already drawn in the browser: no rerun, unless the save was

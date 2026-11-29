@@ -63,6 +63,7 @@ VERSION_KEYS = (
     "fragment_marks",
     "inset",
     "view",
+    "label_format",
 )
 LABEL_KEYS = (
     "id",
@@ -75,6 +76,8 @@ LABEL_KEYS = (
     "dx",
     "dy",
     "leader",
+    "format",
+    "axis",
 )
 
 _SAFE = re.compile(r"[^A-Za-z0-9._-]+")
@@ -128,7 +131,7 @@ def clean_version(version: Any) -> dict[str, Any]:
             item["text"] = str(item.get("text", ""))[:200]
             cleaned.append(item)
         out["labels"] = cleaned
-    for key in ("fragment_colors", "fragment_marks", "inset", "view", "selections"):
+    for key in ("fragment_colors", "fragment_marks", "inset", "view", "label_format", "selections"):
         value = version.get(key)
         if isinstance(value, dict):
             out[key] = value
@@ -166,8 +169,12 @@ class AnnotationStore:
             doc["active"] = next(iter(doc["versions"]), None)
         return doc
 
-    def _write(self, scope: str, spectrum: Any, doc: dict[str, Any]) -> dict[str, Any]:
+    def _write(
+        self, scope: str, spectrum: Any, doc: dict[str, Any], client: str | None = None
+    ) -> dict[str, Any]:
         path = self.path(scope, spectrum)
+        # Which browser tab wrote last: a tab seeing another's write reloads
+        doc["client"] = str(client) if client else None
         path.parent.mkdir(parents=True, exist_ok=True)
         doc["revision"] = int(doc.get("revision", 0)) + 1
         fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".", suffix=".tmp")
@@ -192,6 +199,7 @@ class AnnotationStore:
         name: str,
         version: dict[str, Any],
         base_revision: int | None = None,
+        client: str | None = None,
     ) -> tuple[bool, dict[str, Any]]:
         """Write ``version`` under ``name`` and make it the active one.
 
@@ -201,7 +209,14 @@ class AnnotationStore:
         name = _clean_name(name)
         with _LOCK:
             doc = self.load(scope, spectrum)
-            if base_revision is not None and int(base_revision) < doc["revision"]:
+            # A tab never conflicts with itself (its saves follow one another
+            # faster than the document comes back); only another tab's write
+            # since the revision it saw refuses the save
+            if (
+                base_revision is not None
+                and int(base_revision) < doc["revision"]
+                and not (client and doc.get("client") == str(client))
+            ):
                 return False, doc
             old = doc["versions"].get(name, {})
             new = clean_version(version)
@@ -209,19 +224,24 @@ class AnnotationStore:
             new["updated"] = _now()
             doc["versions"][name] = new
             doc["active"] = name
-            return True, self._write(scope, spectrum, doc)
+            return True, self._write(scope, spectrum, doc, client)
 
-    def select(self, scope: str, spectrum: Any, name: str) -> dict[str, Any]:
+    def select(self, scope: str, spectrum: Any, name: str, client: str | None = None) -> dict[str, Any]:
         """Make ``name`` the active version (an unknown name changes nothing)."""
         with _LOCK:
             doc = self.load(scope, spectrum)
             if name not in doc["versions"] or doc["active"] == name:
                 return doc
             doc["active"] = name
-            return self._write(scope, spectrum, doc)
+            return self._write(scope, spectrum, doc, client)
 
     def create(
-        self, scope: str, spectrum: Any, name: str, copy_of: str | None = None
+        self,
+        scope: str,
+        spectrum: Any,
+        name: str,
+        copy_of: str | None = None,
+        client: str | None = None,
     ) -> dict[str, Any]:
         """Add a version: empty (the default annotation) or a copy of ``copy_of``.
 
@@ -235,9 +255,11 @@ class AnnotationStore:
             new["created"] = new["updated"] = _now()
             doc["versions"][name] = new
             doc["active"] = name
-            return self._write(scope, spectrum, doc)
+            return self._write(scope, spectrum, doc, client)
 
-    def rename(self, scope: str, spectrum: Any, name: str, new_name: str) -> dict[str, Any]:
+    def rename(
+        self, scope: str, spectrum: Any, name: str, new_name: str, client: str | None = None
+    ) -> dict[str, Any]:
         with _LOCK:
             doc = self.load(scope, spectrum)
             new_name = _clean_name(new_name)
@@ -249,9 +271,9 @@ class AnnotationStore:
             }
             if doc["active"] == name:
                 doc["active"] = new_name
-            return self._write(scope, spectrum, doc)
+            return self._write(scope, spectrum, doc, client)
 
-    def delete(self, scope: str, spectrum: Any, name: str) -> dict[str, Any]:
+    def delete(self, scope: str, spectrum: Any, name: str, client: str | None = None) -> dict[str, Any]:
         """Remove a version; the last one gone, the file is removed too."""
         with _LOCK:
             doc = self.load(scope, spectrum)
@@ -266,9 +288,9 @@ class AnnotationStore:
                 return empty_document(spectrum)
             if doc["active"] == name:
                 doc["active"] = next(iter(doc["versions"]))
-            return self._write(scope, spectrum, doc)
+            return self._write(scope, spectrum, doc, client)
 
-    def reset(self, scope: str, spectrum: Any) -> dict[str, Any]:
+    def reset(self, scope: str, spectrum: Any, client: str | None = None) -> dict[str, Any]:
         """Show the default annotation: an empty version named "Default".
 
         The user's versions stay; an existing "Default" is emptied.
@@ -280,12 +302,13 @@ class AnnotationStore:
                 "updated": _now(),
             }
             doc["active"] = DEFAULT_VERSION
-            return self._write(scope, spectrum, doc)
+            return self._write(scope, spectrum, doc, client)
 
     def apply(self, scope: str, spectrum: Any, event: dict[str, Any]) -> tuple[bool, dict[str, Any]]:
         """Apply an action the editor sent. Returns (changed, document)."""
         action = event.get("action")
         name = str(event.get("name") or "")
+        client = event.get("client")
         if action == "save":
             return self.save(
                 scope,
@@ -293,18 +316,19 @@ class AnnotationStore:
                 name,
                 event.get("version") or {},
                 event.get("revision"),
+                client,
             )
         before = self.load(scope, spectrum)["revision"]
         if action == "select":
-            doc = self.select(scope, spectrum, name)
+            doc = self.select(scope, spectrum, name, client)
         elif action == "create":
-            doc = self.create(scope, spectrum, name, event.get("copy_of"))
+            doc = self.create(scope, spectrum, name, event.get("copy_of"), client)
         elif action == "rename":
-            doc = self.rename(scope, spectrum, name, str(event.get("new_name") or ""))
+            doc = self.rename(scope, spectrum, name, str(event.get("new_name") or ""), client)
         elif action == "delete":
-            doc = self.delete(scope, spectrum, name)
+            doc = self.delete(scope, spectrum, name, client)
         elif action == "reset":
-            doc = self.reset(scope, spectrum)
+            doc = self.reset(scope, spectrum, client)
         else:
             return False, self.load(scope, spectrum)
         return doc["revision"] != before, doc

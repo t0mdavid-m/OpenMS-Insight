@@ -163,3 +163,63 @@ def test_versions_keep_and_restore_linked_selections(tmp_path, mock_streamlit):
     assert state.get_selection("go_terms") == ["GO:1", "GO:2"]
     assert state.get_selection("scan") == 2
     state_module.reset_default_state_manager()
+
+
+def test_label_format_and_per_label_format_are_kept(tmp_path):
+    store = AnnotationStore(tmp_path)
+    ok, doc = store.save(
+        "deconv",
+        "7",
+        "Figure",
+        {
+            "label_format": {"fields": ["ion", "charge"], "decimals": 2},
+            "labels": [{"mass": 1000.5, "text": "x", "format": {"fields": ["mass"]}}],
+        },
+    )
+    assert ok
+    version = doc["versions"]["Figure"]
+    assert version["label_format"] == {"fields": ["ion", "charge"], "decimals": 2}
+    assert version["labels"][0]["format"] == {"fields": ["mass"]}
+
+
+def test_writer_is_recorded_as_client(tmp_path):
+    store = AnnotationStore(tmp_path)
+    changed, doc = store.apply(
+        "deconv", "7", {"action": "save", "name": "A", "version": {}, "client": "tab-1"}
+    )
+    assert changed and doc["client"] == "tab-1"
+    changed, doc = store.apply("deconv", "7", {"action": "create", "name": "B", "client": "tab-2"})
+    assert changed and doc["client"] == "tab-2"
+    assert store.load("deconv", "7")["client"] == "tab-2"
+
+
+def test_a_tab_is_never_refused_its_own_save(tmp_path):
+    store = AnnotationStore(tmp_path)
+    store.save("deconv", "7", "A", {}, base_revision=0, client="tab-1")
+    store.save("deconv", "7", "A", {}, base_revision=1, client="tab-1")
+    # The tab saved again before the document came back: still its own write
+    ok, doc = store.save("deconv", "7", "A", {"labels": [label(5.0)]}, base_revision=1, client="tab-1")
+    assert ok and doc["revision"] == 3
+    # Another tab with the same stale revision is refused
+    ok, doc = store.save("deconv", "7", "A", {}, base_revision=1, client="tab-2")
+    assert not ok and doc["revision"] == 3
+
+
+def test_pending_edit_is_saved_before_switching_version(tmp_path):
+    view = spectrum(tmp_path)
+    store = AnnotationStore(tmp_path / "ann")
+    view.set_annotation_store(store)
+    store.save("deconvolved", 2, "A", {})
+    store.create("deconvolved", 2, "B")
+    event = {
+        "type": "annotation",
+        "action": "select",
+        "spectrum": "2",
+        "name": "A",
+        "client": "tab-1",
+        "pending": {"name": "B", "version": {"labels": [label(2000.0)]}, "revision": 2},
+    }
+    assert view._handle_event(event) is True
+    doc = store.load("deconvolved", 2)
+    assert doc["active"] == "A"
+    assert doc["versions"]["B"]["labels"][0]["mass"] == 2000.0
