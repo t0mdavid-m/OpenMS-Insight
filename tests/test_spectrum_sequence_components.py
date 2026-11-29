@@ -1085,8 +1085,8 @@ class TestProteinSequenceView:
         assert restored.set_fragment_matches_identifier("matches") is restored
         assert restored._get_component_args()["fragmentMatchesIdentifier"] == "matches"
 
-        # The matched proteoform is written only on request, never cached
-        assert keyed._get_component_args()["fragmentMatchesProteoform"] is False
+        # The matched proteoform is written by default, never cached
+        assert keyed._get_component_args()["fragmentMatchesProteoform"] is True
         with_proteoform = ProteinSequenceView(
             cache_id="seq_matches_keyed",
             fragment_matches_identifier="matches",

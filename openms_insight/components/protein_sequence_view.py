@@ -298,7 +298,7 @@ class ProteinSequenceView(BaseComponent):
         fragment_identifier: str | None = None,
         edit_identifier: str | None = None,
         fragment_matches_identifier: str | None = None,
-        fragment_matches_proteoform: bool = False,
+        fragment_matches_proteoform: bool = True,
         entry_title: str = "Identification",
         observed_mass_label: str = "Observed mass",
         image_format: str | None = None,
@@ -479,7 +479,9 @@ class ProteinSequenceView(BaseComponent):
                 modifications), ``sequence``, ``length``,
                 ``theoreticalMass`` (with the variable modifications) and
                 ``cleavagePercentage`` (the share of bonds explained by a
-                matched fragment), so a page can keep the proteoforms it tried and compare them.
+                matched fragment), so a page can keep the proteoforms it tried and compare them,
+                and a spectrum's annotation editor draws the sequence inset of
+                the proteoform shown. On by default; False leaves it out.
                 Render-time only: not part of the cache.
             entry_title: Heading of the mass summary of an entry with an
                 observed mass.

@@ -1327,6 +1327,28 @@ export default defineComponent({
   mounted() {
     this.applyIncomingZoom()
     this.requestGraph()
+    // The plot keeps the width it was drawn at: draw it again when its box
+    // changes (full screen, the editor's panels, linked views beside it)
+    const element = document.getElementById(this.id)
+    if (element && typeof ResizeObserver !== 'undefined') {
+      let width = element.clientWidth
+      let pending = 0
+      const observer = new ResizeObserver(() => {
+        if (pending) return
+        pending = requestAnimationFrame(() => {
+          pending = 0
+          const now = element.clientWidth
+          if (Math.abs(now - width) < 2) return
+          width = now
+          if (this.isDataReady) this.requestGraph()
+        })
+      })
+      observer.observe(element)
+      ;(this as unknown as { resizeObserver?: ResizeObserver }).resizeObserver = observer
+    }
+  },
+  beforeUnmount() {
+    ;(this as unknown as { resizeObserver?: ResizeObserver }).resizeObserver?.disconnect()
   },
   methods: {
     /** Show a zoom set from outside; false if none came. */

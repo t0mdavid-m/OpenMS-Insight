@@ -449,6 +449,7 @@ export default defineComponent({
 .canvas {
   flex: 1;
   min-width: 0;
+  overflow: hidden;
 }
 .versions-bar {
   display: flex;
@@ -565,6 +566,8 @@ select option {
   color: #3157e9;
 }
 .properties {
+  position: relative;
+  z-index: 1;
   width: 260px;
   flex: none;
   padding: 8px 12px;
