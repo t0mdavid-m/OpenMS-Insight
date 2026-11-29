@@ -22,6 +22,7 @@ from .components.sequenceview import SequenceView, SequenceViewResult
 from .components.series_plot import SeriesPlot
 from .components.table import Table
 from .components.volcanoplot import VolcanoPlot
+from .core.annotations import AnnotationStore
 from .core.base import BaseComponent
 from .core.cache import CacheMissError
 from .core.image_format import IMAGE_FORMATS, get_image_format, set_image_format
@@ -39,6 +40,7 @@ __version__ = "0.7.10"
 __all__ = [
     # Core
     "BaseComponent",
+    "AnnotationStore",
     "StateManager",
     "register_component",
     "get_component_class",

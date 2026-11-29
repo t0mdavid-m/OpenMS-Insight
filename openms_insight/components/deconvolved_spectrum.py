@@ -4,6 +4,12 @@ from typing import Any
 
 import polars as pl
 
+from ..core.annotations import (
+    AnnotationStore,
+    annotation_args,
+    safe_part,
+    snapshot_selections,
+)
 from ..core.base import BaseComponent
 from ..core.image_format import image_format_args, validate_image_format
 from ..core.keep_zoom import keep_zoom_args, validate_keep_zoom
@@ -228,6 +234,10 @@ class DeconvolvedSpectrum(BaseComponent):
         self._keep_zoom = validate_keep_zoom(keep_zoom)
         # Render-time option, kept out of the cache config
         self._fragment_matches_identifier = fragment_matches_identifier
+        # Render-time option: the full-screen annotation editor (core/annotations.py)
+        self._annotation_store: AnnotationStore | None = None
+        self._annotation_scope = "deconvolved"
+        self._annotation_not_kept: set[str] = set()
 
         # Render-time option, kept out of the cache config (see core/zoom.py)
         self._zoom_identifier = validate_zoom_identifier(zoom_identifier)
@@ -505,6 +515,89 @@ class DeconvolvedSpectrum(BaseComponent):
         self._fragment_matches_identifier = identifier
         return self
 
+    def set_annotation_store(
+        self,
+        store: "AnnotationStore | None",
+        scope: str = "deconvolved",
+        not_kept: list[str] | None = None,
+    ) -> "DeconvolvedSpectrum":
+        """Turn on the annotation editor of full screen, saving into ``store``.
+
+        The user's labels, fragment colours and sequence inset are kept per
+        spectrum (the value of the view's first filter) as named versions in
+        ``store`` (see ``core/annotations.py``); ``scope`` tells views apart
+        that share a store. Each version also keeps the linked selections of
+        the shared state (a picked proteoform, GO terms, table rows), applied
+        again when the user picks that version; ``not_kept`` names selections
+        to leave out. ``None`` turns the editor off. Not cached, so a
+        view loaded from its cache can set it per render.
+
+        Returns:
+            Self for method chaining.
+        """
+        self._annotation_store = store
+        self._annotation_scope = safe_part(scope)
+        self._annotation_not_kept = set(not_kept or [])
+        return self
+
+    def _annotation_skip(self) -> set[str]:
+        skip = set(getattr(self, "_annotation_not_kept", set()))
+        skip.update(self._filters)
+        if self._fragment_matches_identifier:
+            skip.add(self._fragment_matches_identifier)
+        return skip
+
+    def _annotation_spectrum(self, state: dict[str, Any]) -> Any:
+        identifier = next(iter(self._filters), None)
+        if identifier is None:
+            return "spectrum"
+        value = state.get(identifier)
+        if value is None:
+            value = self._filter_defaults.get(identifier)
+        return value
+
+    def _state_args(self, state: dict[str, Any]) -> dict[str, Any]:
+        args = super()._state_args(state)
+        store = getattr(self, "_annotation_store", None)
+        if store is not None:
+            args.update(
+                annotation_args(
+                    store, self._annotation_scope, self._annotation_spectrum(state)
+                )
+            )
+        return args
+
+    def _handle_event(self, event: dict[str, Any]) -> bool:
+        store = getattr(self, "_annotation_store", None)
+        if store is None or event.get("type") != "annotation":
+            return super()._handle_event(event)
+        spectrum = event.get("spectrum")
+        if spectrum is None:
+            return False
+        from ..core.state import get_render_state_manager
+
+        state_manager = get_render_state_manager()
+        action = event.get("action")
+        if action == "save":
+            version = dict(event.get("version") or {})
+            version["selections"] = snapshot_selections(
+                state_manager.get_all_selections(), self._annotation_skip()
+            )
+            event = {**event, "version": version}
+        changed, doc = store.apply(self._annotation_scope, spectrum, event)
+        if action == "save":
+            # Already drawn in the browser: no rerun, unless the save was
+            # refused (another tab saved first) and the browser needs the
+            # stored document
+            return not changed
+        if changed and action in ("select", "create"):
+            # The linked views follow the version picked
+            active = doc["versions"].get(doc.get("active")) or {}
+            for identifier, value in (active.get("selections") or {}).items():
+                if identifier not in self._annotation_skip():
+                    state_manager.set_selection(identifier, value)
+        return changed
+
     def _get_component_args(self) -> dict[str, Any]:
         view = VIEWS[self._view]
         args: dict[str, Any] = {
@@ -540,4 +633,6 @@ class DeconvolvedSpectrum(BaseComponent):
         args.update(image_format_args(self._image_format))
         args.update(zoom_args(self._zoom_identifier))
         args.update(keep_zoom_args(self._keep_zoom))
+        if getattr(self, "_annotation_store", None) is not None:
+            args["annotationEditor"] = True
         return args

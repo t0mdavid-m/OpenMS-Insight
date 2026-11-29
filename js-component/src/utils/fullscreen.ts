@@ -7,8 +7,9 @@
  * offers the switch on every plot, and the other views put FullscreenButton in
  * their own toolbars.
  */
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { plotly } from '@/plotly/current'
+import { enterStage, exitStage, stageAvailable, stageShown, staged } from './stage'
 
 /** The view fills the screen. */
 export const fullscreen = ref(false)
@@ -22,7 +23,7 @@ function listen(): void {
   if (listening || typeof document === 'undefined') return
   listening = true
   document.addEventListener('fullscreenchange', () => {
-    fullscreen.value = !!document.fullscreenElement
+    fullscreen.value = !!document.fullscreenElement || staged.value
     screenHeight.value = window.innerHeight
   })
   window.addEventListener('resize', () => {
@@ -37,6 +38,13 @@ export function fullscreenAvailable(): boolean {
 
 export function toggleFullscreen(): void {
   listen()
+  // With the page reachable, the view goes full screen on the page's stage,
+  // where the views linked to it can be shown beside it
+  if (!document.fullscreenElement && stageAvailable()) {
+    if (stageShown() && staged.value) exitStage()
+    else void enterStage([])
+    return
+  }
   if (document.fullscreenElement) {
     void document.exitFullscreen()
   } else {
@@ -68,5 +76,11 @@ export function resizePlots(delta: number): void {
 
 export const FULLSCREEN_ICON = 'M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z'
 export const EXIT_FULLSCREEN_ICON = 'M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z'
+
+// A view shown on the stage sizes itself as in full screen
+watch(staged, (value) => {
+  fullscreen.value = value || (typeof document !== 'undefined' && !!document.fullscreenElement)
+  screenHeight.value = typeof window === 'undefined' ? 0 : window.innerHeight
+})
 
 listen()
