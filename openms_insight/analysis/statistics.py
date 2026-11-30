@@ -31,7 +31,11 @@ def calculate_statistical_tests(
 
     Returns:
         `quantification_data` with `log2FC`, `stat`, and `p-value` columns
-        added, and any temporary working columns dropped.
+        added, and any temporary working columns dropped. `log2FC` is the
+        mean of the alphabetically last group minus that of the first, with
+        its sign, also for 3+ groups. P-values come from the survival
+        function, so a very strong difference gets a tiny p-value rather
+        than exactly 0.
 
     Raises:
         ValueError: If `method` is unknown, or if the group count doesn't
@@ -103,7 +107,7 @@ def calculate_statistical_tests(
                 struct_df = s.struct.unnest()
                 t_stats = struct_df["stat"].to_numpy()
                 dfs = struct_df["_updated_df"].to_numpy()
-                p_vals = 2 * (1 - stats.t.cdf(np.abs(t_stats), df=dfs))
+                p_vals = 2 * stats.t.sf(np.abs(t_stats), df=dfs)
 
                 return pl.Series("p-value", p_vals, dtype=pl.Float64)
 
@@ -145,7 +149,7 @@ def calculate_statistical_tests(
                 f_stats = struct_df["stat"].to_numpy()
                 df2 = struct_df["_updated_df"].to_numpy()
                 df1 = group_count - 1
-                p_vals = 1 - stats.f.cdf(f_stats, dfn=df1, dfd=df2)
+                p_vals = stats.f.sf(f_stats, dfn=df1, dfd=df2)
                 return pl.Series("p-value", p_vals, dtype=pl.Float64)
 
             return (
@@ -170,9 +174,7 @@ def calculate_statistical_tests(
                         (
                             pl.col(f"_mean_{unique_groups[-1]}")
                             - pl.col(f"_mean_{unique_groups[0]}")
-                        )
-                        .abs()
-                        .alias("log2FC"),
+                        ).alias("log2FC"),
                     ]
                 )
                 .with_columns(
@@ -220,7 +222,7 @@ def calculate_statistical_tests(
             df_welch = ((v1 + v2) ** 2) / (
                 (v1**2) / (n1 - 1) + (v2**2) / (n2 - 1) + 1e-9
             )
-            p_vals = 2 * (1 - stats.t.cdf(np.abs(t_stats), df=df_welch))
+            p_vals = 2 * stats.t.sf(np.abs(t_stats), df=df_welch)
             return pl.Series("p-value", p_vals, dtype=pl.Float64)
 
         return (
@@ -290,7 +292,7 @@ def calculate_statistical_tests(
             struct_df = s.struct.unnest()
             t_stats = struct_df["stat"].to_numpy()
             df_paired = n_pairs - 1
-            p_vals = 2 * (1 - stats.t.cdf(np.abs(t_stats), df=df_paired))
+            p_vals = 2 * stats.t.sf(np.abs(t_stats), df=df_paired)
             return pl.Series("p-value", p_vals, dtype=pl.Float64)
 
         return (
@@ -339,7 +341,7 @@ def calculate_statistical_tests(
             f_stats = struct_df["stat"].to_numpy()
             df1 = group_count - 1
             df2 = total_samples - group_count
-            p_vals = 1 - stats.f.cdf(f_stats, dfn=df1, dfd=df2)
+            p_vals = stats.f.sf(f_stats, dfn=df1, dfd=df2)
             return pl.Series("p-value", p_vals, dtype=pl.Float64)
 
         return (
@@ -369,9 +371,7 @@ def calculate_statistical_tests(
                     (
                         pl.col(f"_mean_{unique_groups[-1]}")
                         - pl.col(f"_mean_{unique_groups[0]}")
-                    )
-                    .abs()
-                    .alias("log2FC"),
+                    ).alias("log2FC"),
                 ]
             )
             .with_columns(

@@ -164,3 +164,38 @@ def test_import_leaves_scipy_stats_unloaded():
         [sys.executable, "-c", code], capture_output=True, text=True, check=True
     )
     assert out.stdout.strip() == "False"
+
+
+def _strong_difference(groups):
+    """One row that differs hugely between groups, with a little noise."""
+    values, rows = {}, []
+    for gi, g in enumerate(groups):
+        for r in range(12):
+            sample = f"{g}_{r}"
+            values[sample] = [20.0 - 4.0 * gi + 0.01 * ((r * 7) % 5)]
+            rows.append({"sample_id": sample, "group": g})
+    return pl.DataFrame(values).lazy(), pl.DataFrame(rows)
+
+
+@pytest.mark.parametrize(
+    "groups,method",
+    [(["A", "B"], m) for m in ("limma_like", "welch")]
+    + [(["A", "B", "C"], m) for m in THREE_GROUP_METHODS],
+)
+def test_strong_difference_gets_a_positive_p_value(groups, method):
+    """A p-value below double precision of 1 - cdf must not round to 0.
+
+    A p-value of exactly 0 has no -log10 and was drawn at the bottom of a
+    volcano plot, as if it were the least significant protein.
+    """
+    data, metadata = _strong_difference(groups)
+    out = calculate_statistical_tests(data, metadata, method=method).collect()
+    assert out["p-value"][0] > 0.0
+
+
+@pytest.mark.parametrize("method", THREE_GROUP_METHODS)
+def test_three_group_log2fc_keeps_its_sign(method):
+    """With 3+ groups log2FC is last minus first group, signed like 2 groups."""
+    data, metadata = _strong_difference(["A", "B", "C"])
+    out = calculate_statistical_tests(data, metadata, method=method).collect()
+    assert out["log2FC"][0] == pytest.approx(-8.0, abs=0.05)
