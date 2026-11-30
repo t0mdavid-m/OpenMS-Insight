@@ -174,8 +174,7 @@ def calculate_statistical_tests(
                         (
                             pl.col(f"_mean_{unique_groups[-1]}")
                             - pl.col(f"_mean_{unique_groups[0]}")
-                        )
-                        .alias("log2FC"),
+                        ).alias("log2FC"),
                     ]
                 )
                 .with_columns(
@@ -372,8 +371,7 @@ def calculate_statistical_tests(
                     (
                         pl.col(f"_mean_{unique_groups[-1]}")
                         - pl.col(f"_mean_{unique_groups[0]}")
-                    )
-                    .alias("log2FC"),
+                    ).alias("log2FC"),
                 ]
             )
             .with_columns(
