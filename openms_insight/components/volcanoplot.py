@@ -332,14 +332,14 @@ class VolcanoPlot(BaseComponent):
         Uses shared prepare_scatter_data for filtering and conversion.
         """
         if self._preprocessed_data is None or not self._preprocessed_data:
-            self._load_preprocessed_data()
+            self._load_from_cache()
 
         data = self._preprocessed_data["volcanoData"]
-        # Handle both LazyFrame (from cache) and DataFrame
-        if isinstance(data, pl.LazyFrame):
-            df_polars = data.collect()
-        else:
-            df_polars = data
+        # Stay lazy (the cache is a parquet scan): filters and the column
+        # projection are pushed into the scan, so only matching rows and the
+        # columns the plot needs are read.
+        lazy = data if isinstance(data, pl.LazyFrame) else data.lazy()
+        schema_names = lazy.collect_schema().names()
 
         # Build columns to select (remove duplicates)
         extra_cols = self._extra_columns() + [self._pvalue_column]
@@ -362,7 +362,7 @@ class VolcanoPlot(BaseComponent):
             )
 
             df_pandas, data_hash = filter_and_collect_cached(
-                df_polars.lazy(),
+                lazy,
                 self._filters,
                 state,
                 columns=columns,
@@ -378,12 +378,13 @@ class VolcanoPlot(BaseComponent):
             return {"volcanoData": df_pandas, "_hash": data_hash}
         else:
             # No filters - select columns and convert to pandas
-            available_cols = [c for c in columns if c in df_polars.columns]
-            df_filtered = df_polars.select(available_cols)
+            available_cols = [c for c in columns if c in schema_names]
+            selected = lazy.select(available_cols)
 
             # Sort by significance
-            if self._neglog10p_column in df_filtered.columns:
-                df_filtered = df_filtered.sort(self._neglog10p_column, descending=False)
+            if self._neglog10p_column in available_cols:
+                selected = selected.sort(self._neglog10p_column, descending=False)
+            df_filtered = selected.collect()
 
             from ..preprocessing.filtering import compute_dataframe_hash
 
