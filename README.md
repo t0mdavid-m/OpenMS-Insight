@@ -267,7 +267,8 @@ PSM) looks it up there instead of keeping the whole table in memory:
 
 ```python
 psms = Table(cache_id="psms", cache_path=cache_path)  # loaded from its cache
-row = psms.selected_rows(state_manager.get_state_for_vue())  # empty when nothing is picked
+# Empty when nothing is picked
+row = psms.selected_rows(state_manager.get_state_for_vue())
 ```
 
 **Excel export.** With `xlsxwriter` installed (`pip install openms-insight[excel]`),
