@@ -2039,6 +2039,45 @@ class Table(BaseComponent):
         )
         return self._order_export_columns(data.collect())
 
+    def selected_rows(
+        self, state: dict[str, Any], identifier: str | None = None
+    ) -> pl.DataFrame:
+        """
+        Return the cached rows the table's current selection points at.
+
+        The rows are read from the table's cache with a lazy scan, filtered on
+        the selection, so an app can look up the picked row of a table of
+        millions of rows (to draw what depends on it) without loading the
+        table itself.
+
+        Args:
+            state: Selection state, as given to the table when rendered.
+            identifier: The interactivity identifier to read. Defaults to the
+                table's only one; required when it has several.
+
+        Returns:
+            The matching rows with every cached column, empty when nothing is
+            selected.
+        """
+        if identifier is None:
+            if len(self._interactivity) != 1:
+                raise ValueError(
+                    "identifier is required for a table with "
+                    f"{len(self._interactivity)} interactivity identifiers"
+                )
+            identifier = next(iter(self._interactivity))
+        if identifier not in self._interactivity:
+            raise ValueError(f"{identifier!r} is not an interactivity identifier")
+        data = self._preprocessed_data.get("data")
+        if data is None:
+            data = self._raw_data
+        if isinstance(data, pl.DataFrame):
+            data = data.lazy()
+        value = (state or {}).get(identifier)
+        if value is None:
+            return data.head(0).collect()
+        return filter_selection(data, self._interactivity[identifier], value).collect()
+
     def _get_component_args(self) -> dict[str, Any]:
         """
         Get component arguments to send to Vue.
