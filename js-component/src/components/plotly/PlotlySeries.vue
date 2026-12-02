@@ -536,15 +536,22 @@ export default defineComponent({
       const lo = Math.min(extent[0], window.range[0])
       const hi = Math.max(extent[1], window.range[1])
       const { value, range, tolerance, unit } = window
-      return windowOverlay(
+      const overlay = windowOverlay(
         range,
         windowText(value, range, tolerance, unit),
         [lo, hi],
         600,
         this.theme?.primaryColor || '#1436b8',
       )
+      // The label inside the plot area, clear of the title above it, one
+      // line below the labels of the x markers
+      const below = (this.args.xMarkers || []).length && this.markersShown ? -15 : 0
+      return {
+        shapes: overlay.shapes,
+        annotations: overlay.annotations.map((a) => ({ ...a, yanchor: 'top', yshift: below })),
+      }
     },
-    /** Dotted guides of the x markers with their labels at the top. */
+    /** Dotted guides of the x markers with their labels at the top, inside the plot. */
     markerLayer(): WindowOverlay {
       const markers = this.args.xMarkers || []
       if (!this.markersShown || markers.length === 0) return { shapes: [], annotations: [] }
@@ -562,7 +569,7 @@ export default defineComponent({
           annotations.push(
             this.horizontal
               ? { x: 1, y: marker.x, xref: 'paper', yref: 'y', xanchor: 'left', text: marker.label, showarrow: false, font: { size: 11, color }, captureevents: false }
-              : { x: marker.x, y: 1, xref: 'x', yref: 'paper', yanchor: 'bottom', text: marker.label, showarrow: false, font: { size: 11, color }, captureevents: false },
+              : { x: marker.x, y: 1, xref: 'x', yref: 'paper', yanchor: 'top', xanchor: 'left', xshift: 3, text: marker.label, showarrow: false, font: { size: 11, color }, captureevents: false },
           )
         }
       })
@@ -616,9 +623,9 @@ export default defineComponent({
         title: title
           ? { text: title.text, y: 1, yref: 'paper', yanchor: 'bottom', pad: { b: 10 } }
           : undefined,
-        // Room above the plot area for the labels of markers and the window
+        // Room right of a horizontal plot for the labels of its markers
         margin: {
-          t: (title ? 18 + 20 * title.lines : 12) + (this.windowLayer.annotations.length || (!this.horizontal && this.markerLayer.annotations.length) ? 16 : 0),
+          t: title ? 18 + 20 * title.lines : 12,
           r: this.horizontal && this.markerLayer.annotations.length ? 64 : 16,
           b: 40,
           l: 48,
