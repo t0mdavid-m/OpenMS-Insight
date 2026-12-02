@@ -64,6 +64,8 @@ import PeakHoverTip from './PeakHoverTip.vue'
 import { usePeakHover, formatValue, textLines, type HoverPoint } from '@/composables/usePeakHover'
 import { useZoomState, withZoom, type ZoomValue } from '@/composables/useZoomState'
 import { SELECTION_ACCENT, clearSelectionTool } from '@/composables/useMultiSelect'
+import { markerColor } from '@/utils/xMarkers'
+import { currentWindow, windowOverlay, windowText, windowTool, type CurrentWindow, type WindowOverlay } from '@/utils/mzWindow'
 
 let plotIdCounter = 0
 
@@ -111,6 +113,9 @@ export default defineComponent({
       // The view and the number of rows picked in this browser
       pickedView: null as string | null,
       pickedTop: null as number | null,
+      // The Markers and Window buttons hide the x markers and the shaded window
+      markersShown: true as boolean,
+      windowShown: true as boolean,
     }
   },
   computed: {
@@ -259,9 +264,26 @@ export default defineComponent({
       const clear: PlotTool[] = (this.args.clearIdentifiers || []).length
         ? [{ ...clearSelectionTool(() => this.clearIdentifiers(), this.clearCount), short: 'Clear selection', keep: true }]
         : []
+      const markers: PlotTool[] = (this.args.xMarkers || []).length
+        ? [{
+            id: 'x-markers',
+            group: 'annotate',
+            icon: ICONS.markers,
+            label: 'Show markers',
+            short: 'Markers',
+            help: this.markersShown ? 'hide the marked x positions' : 'show the marked x positions',
+            active: this.markersShown,
+            run: () => { this.markersShown = !this.markersShown },
+          }]
+        : []
+      const window: PlotTool[] = this.currentWindow
+        ? [windowTool(this.windowShown, () => { this.windowShown = !this.windowShown })]
+        : []
       return [
         ...clear,
         ...top,
+        ...markers,
+        ...window,
         ...(this.measurable ? this.measure.tools(this.measureTitle) : []),
         ...this.layers.tool(this.layerList, 'Series'),
         downloadTool({
@@ -485,6 +507,67 @@ export default defineComponent({
         yScale,
       })
     },
+    /** Smallest and largest x of the plotted points. */
+    xExtent(): [number, number] | null {
+      let lo = Infinity
+      let hi = -Infinity
+      for (const group of this.series) {
+        for (const x of group.x) {
+          if (typeof x !== 'number' || !Number.isFinite(x)) continue
+          if (x < lo) lo = x
+          if (x > hi) hi = x
+        }
+      }
+      return lo <= hi ? [lo, hi] : null
+    },
+    /** The x range kept under window_identifier, if one is set. */
+    currentWindow(): CurrentWindow | null {
+      return currentWindow(this.args, this.selectionStore.$state)
+    },
+    /** The shaded window and its label (none on a bar or box plot). */
+    windowLayer(): WindowOverlay {
+      const window = this.currentWindow
+      const extent = this.xExtent
+      const mode = this.args.mode
+      if (!window || !this.windowShown || !extent || this.horizontal || mode === 'bars' || mode === 'box') {
+        return { shapes: [], annotations: [] }
+      }
+      // Against the full extent: a window beyond the data is still shown at its edge
+      const lo = Math.min(extent[0], window.range[0])
+      const hi = Math.max(extent[1], window.range[1])
+      const { value, range, tolerance, unit } = window
+      return windowOverlay(
+        range,
+        windowText(value, range, tolerance, unit),
+        [lo, hi],
+        600,
+        this.theme?.primaryColor || '#1436b8',
+      )
+    },
+    /** Dotted guides of the x markers with their labels at the top. */
+    markerLayer(): WindowOverlay {
+      const markers = this.args.xMarkers || []
+      if (!this.markersShown || markers.length === 0) return { shapes: [], annotations: [] }
+      const shapes: Partial<Plotly.Shape>[] = []
+      const annotations: Partial<Plotly.Annotations>[] = []
+      markers.forEach((marker, i) => {
+        const color = marker.color || markerColor(i, markers.length)
+        const line = { color, width: 1.5, dash: 'dot' as const }
+        shapes.push(
+          this.horizontal
+            ? { type: 'line', xref: 'paper', yref: 'y', x0: 0, x1: 1, y0: marker.x, y1: marker.x, line }
+            : { type: 'line', xref: 'x', yref: 'paper', x0: marker.x, x1: marker.x, y0: 0, y1: 1, line },
+        )
+        if (marker.label) {
+          annotations.push(
+            this.horizontal
+              ? { x: 1, y: marker.x, xref: 'paper', yref: 'y', xanchor: 'left', text: marker.label, showarrow: false, font: { size: 11, color }, captureevents: false }
+              : { x: marker.x, y: 1, xref: 'x', yref: 'paper', yanchor: 'bottom', text: marker.label, showarrow: false, font: { size: 11, color }, captureevents: false },
+          )
+        }
+      })
+      return { shapes, annotations }
+    },
     layout(): Partial<Plotly.Layout> {
       const line = { color: '#d62728', width: 1.5, dash: 'dash' }
       const selectionShapes = this.selectedX.map((x) =>
@@ -518,13 +601,28 @@ export default defineComponent({
       // A long title wraps to the plot's width instead of running off both edges
       const title = this.shownTitle ? boldTitle(this.shownTitle, this.id) : undefined
       return {
-        shapes: [...selectionShapes, ...this.measureOverlay.shapes],
-        annotations: this.measureOverlay.annotations,
+        shapes: [
+          ...this.windowLayer.shapes,
+          ...selectionShapes,
+          ...this.markerLayer.shapes,
+          ...this.measureOverlay.shapes,
+        ],
+        annotations: [
+          ...this.windowLayer.annotations,
+          ...this.markerLayer.annotations,
+          ...this.measureOverlay.annotations,
+        ],
         // The title just above the plot area: Plotly's own margin leaves a wide gap
         title: title
           ? { text: title.text, y: 1, yref: 'paper', yanchor: 'bottom', pad: { b: 10 } }
           : undefined,
-        margin: { t: title ? 18 + 20 * title.lines : 12, r: 16, b: 40, l: 48 },
+        // Room above the plot area for the labels of markers and the window
+        margin: {
+          t: (title ? 18 + 20 * title.lines : 12) + (this.windowLayer.annotations.length || (!this.horizontal && this.markerLayer.annotations.length) ? 16 : 0),
+          r: this.horizontal && this.markerLayer.annotations.length ? 64 : 16,
+          b: 40,
+          l: 48,
+        },
         showlegend: this.args.showLegend !== false,
         height: this.plotHeight,
         // Bars are read, not explored: no zoom, pan or box select
@@ -590,6 +688,17 @@ export default defineComponent({
       },
       deep: true,
     },
+    // The x range under window_identifier moved (another plot zoomed), or the
+    // markers or the window were hidden or shown again
+    currentWindow(next: CurrentWindow | null, previous: CurrentWindow | null) {
+      if (JSON.stringify(next?.range) !== JSON.stringify(previous?.range)) this.relayoutOverlays()
+    },
+    markersShown() {
+      this.relayoutOverlays()
+    },
+    windowShown() {
+      this.relayoutOverlays()
+    },
     selectedX(next: number[], previous: number[]) {
       if (JSON.stringify(next) !== JSON.stringify(previous)) this.requestRender()
     },
@@ -637,6 +746,20 @@ export default defineComponent({
       this.zoom.bindNative(element as unknown as Plotly.PlotlyHTMLElement, (z) => { this.nativeZoom = z })
       this.measure.bindLabelClicks(element)
       this.$nextTick(() => Streamlit.setFrameHeight())
+    },
+    /** Redraw the shapes and labels only, keeping the zoom (no new drawing). */
+    relayoutOverlays(): void {
+      const element = document.getElementById(this.id)
+      if (!element || !(element as unknown as { _fullLayout?: unknown })._fullLayout) {
+        this.requestRender()
+        return
+      }
+      void Plotly.relayout(element, {
+        shapes: this.layout.shapes,
+        annotations: this.layout.annotations,
+        margin: this.layout.margin,
+        height: this.layout.height,
+      } as Partial<Plotly.Layout>)
     },
     pickView(value: string): void {
       this.pickedView = value

@@ -200,7 +200,7 @@ export interface LinePlotComponentArgs
   keepZoom?: boolean // Start with the zoom pinned (kept when new data is plotted)
   topPeakLabels?: number // How many of the most intense peaks in view the "Label top peaks" button labels (0: no button)
   showTopPeakLabels?: boolean // Start with the top peak labels shown
-  windowIdentifier?: string // State identifier of an x window to shade (a centre or [low, high])
+  windowIdentifier?: string // State identifier of an x window to shade (a centre, [low, high] or a stored zoom)
   windowTolerance?: number // Half-width of the band around a stored centre
   windowToleranceUnit?: 'Da' | 'ppm' | 'm/z'
   usi?: string // Universal Spectrum Identifier of the shown spectrum; {identifier} placeholders read the state
@@ -471,7 +471,7 @@ export interface MirrorPlotComponentArgs
   height?: number
   /** Start with the zoom pinned (the pin button in the plot toolbar toggles it). */
   keepZoom?: boolean
-  windowIdentifier?: string // State identifier of an x window to shade (a centre or [low, high])
+  windowIdentifier?: string // State identifier of an x window to shade (a centre, [low, high] or a stored zoom)
   windowTolerance?: number // Half-width of the band around a stored centre
   windowToleranceUnit?: 'Da' | 'ppm' | 'm/z'
   usi?: string // Universal Spectrum Identifier of the shown spectrum; {identifier} placeholders read the state
@@ -533,6 +533,13 @@ export interface SeriesPlotComponentArgs extends BaseComponentArgs, MeasureArgs,
   switchDefault?: string
   /** Identifiers a "Clear selection" button sets to null. */
   clearIdentifiers?: string[]
+  /** Labelled x markers sorted by x (x_markers): guides with their labels */
+  xMarkers?: Array<{ x: number; label: string; color?: string }> | null
+  xMarkerTolerance?: number | null
+  /** State identifier of an x range to shade ([low, high], a centre or a stored zoom) */
+  windowIdentifier?: string
+  windowTolerance?: number
+  windowToleranceUnit?: 'Da' | 'ppm' | 'm/z'
 }
 
 /**
