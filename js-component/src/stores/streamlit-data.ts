@@ -176,6 +176,13 @@ export const useStreamlitDataStore = defineStore('streamlit-data', {
         })
       }
 
+      // A required filter has no value yet (nothing picked upstream): Python
+      // has no data for this view and sends none. Asking for it would only
+      // rerun the page, and every request made Python resend all views' data.
+      if ((newData.args as Record<string, unknown>).awaitingFilter) {
+        return
+      }
+
       // Data of the hash already held: sent again because Python could not
       // know whether the earlier message arrived (a rerun drops undelivered ones)
       const alreadyHeld =

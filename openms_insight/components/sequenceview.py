@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -461,16 +460,29 @@ def match_fragment_ions(
     return rows
 
 
-@dataclass
 class SequenceViewResult:
     """Result returned by SequenceView.__call__().
 
     Attributes:
         annotations: DataFrame with columns (peak_id, highlight_color, annotation)
             containing fragment annotations computed by Vue. None if not yet available.
+            Read when first used, so that a page that never reads them is not
+            rerun when they change.
     """
 
-    annotations: pl.DataFrame | None = None
+    def __init__(
+        self, annotations: pl.DataFrame | None = None, key: str | None = None
+    ) -> None:
+        self._annotations = annotations
+        self._key = key
+
+    @property
+    def annotations(self) -> pl.DataFrame | None:
+        if self._annotations is None and self._key is not None:
+            from ..rendering.bridge import get_component_annotations
+
+            self._annotations = get_component_annotations(self._key)
+        return self._annotations
 
 
 @register_component("sequence_view")
@@ -1185,7 +1197,7 @@ class SequenceView:
         if help is not None:
             self._help = help or None
         from ..core.state import get_default_state_manager
-        from ..rendering.bridge import get_component_annotations, render_component
+        from ..rendering.bridge import render_component
 
         if state_manager is None:
             state_manager = get_default_state_manager()
@@ -1197,10 +1209,8 @@ class SequenceView:
             component=self, state_manager=state_manager, key=key, height=render_height
         )
 
-        # Get annotations from session state (set by Vue)
-        annotations = get_component_annotations(key) if key else None
-
-        return SequenceViewResult(annotations=annotations)
+        # Annotations from session state (set by Vue), read when used
+        return SequenceViewResult(key=key)
 
     def __repr__(self) -> str:
         return (

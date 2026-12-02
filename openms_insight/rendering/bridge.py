@@ -91,6 +91,10 @@ _COMPONENT_DATA_CACHE_KEY = "_svc_component_data_cache"
 # Session state key for component annotations (from Vue)
 # Stores annotation dataframes returned by components like SequenceView
 _COMPONENT_ANNOTATIONS_KEY = "_svc_component_annotations"
+# Keys of the components whose annotations another component (or the app) reads.
+# Only a change of those needs a rerun: the annotations of a sequence view no
+# one reads cost a rerun on every click otherwise.
+_ANNOTATION_READERS_KEY = "_svc_annotation_readers"
 
 # Session state key for batch resend flag
 # When any component requests data (e.g., after page navigation), we clear
@@ -218,6 +222,8 @@ def get_component_annotations(component_key: str | None) -> pl.DataFrame | None:
     """
     if component_key is None:
         return None
+
+    st.session_state.setdefault(_ANNOTATION_READERS_KEY, set()).add(component_key)
 
     if _COMPONENT_ANNOTATIONS_KEY not in st.session_state:
         return None
@@ -899,9 +905,44 @@ def _sent_this_run() -> dict[str, Any]:
     run = getattr(ctx, "cursors", None)
     entry = st.session_state.get(_RUN_SENT_KEY)
     if entry is None or entry[0] is not run:
-        entry = (run, {})
+        if entry is not None and len(entry) > 2 and entry[2] == "deferring":
+            # The last run stopped inside defer_reruns(): a click in another
+            # view started this one, which dropped the messages of that run
+            # not delivered yet. Its data counts as not sent, so this run
+            # sends it again rather than only its hash, which would make the
+            # views that missed it ask for it and rerun once more.
+            _forget_sent(entry[1])
+        entry = (run, {}, "")
         st.session_state[_RUN_SENT_KEY] = entry
     return entry[1]
+
+
+def _mark_run(status: str) -> None:
+    """Note how far this run got in defer_reruns() ("deferring", "done")."""
+    _sent_this_run()
+    run, sent, _ = st.session_state[_RUN_SENT_KEY]
+    st.session_state[_RUN_SENT_KEY] = (run, sent, status)
+
+
+def _awaiting_filter(component: Any, state: dict[str, Any]) -> bool:
+    """Whether a filter of the component has no value and no default."""
+    filters = getattr(component, "_filters", None) or {}
+    filter_defaults = getattr(component, "_filter_defaults", None) or {}
+    return any(
+        state.get(identifier) is None and identifier not in filter_defaults
+        for identifier in filters
+    )
+
+
+def _forget_sent(sent_this_run: dict[str, Any]) -> None:
+    """Restore the sent hashes to what they were before a run's sends."""
+    sent = st.session_state.get(_SENT_HASH_KEY, {})
+    for key, before in sent_this_run.items():
+        if before is None:
+            sent.pop(key, None)
+        else:
+            sent[key] = before
+    sent_this_run.clear()
 
 
 def _record_sent(key: str, data_hash: str) -> None:
@@ -918,13 +959,7 @@ def _rerun() -> None:
     the browser yet, so the data sent in this run may never arrive. The next
     run sends it again; a view that got it already does not parse it twice.
     """
-    sent = st.session_state.get(_SENT_HASH_KEY, {})
-    for key, before in _sent_this_run().items():
-        if before is None:
-            sent.pop(key, None)
-        else:
-            sent[key] = before
-    _sent_this_run().clear()
+    _forget_sent(_sent_this_run())
     st.rerun()
 
 
@@ -976,12 +1011,15 @@ def defer_reruns() -> Iterator[None]:
         yield
         return
     _apply_new_vue_values()
+    _mark_run("deferring")
     pending = [False]
     token = _deferred_rerun.set(pending)
     try:
         yield
     finally:
         _deferred_rerun.reset(token)
+    # Reached only when the block was not stopped by a rerun the browser asked for
+    _mark_run("done")
     if pending[0]:
         _rerun()
 
@@ -1157,7 +1195,18 @@ def _render_component(
             )
 
     # Build payload - only send data if cache is valid for current state
-    if (
+    if _awaiting_filter(component, initial_state):
+        # A required filter has no value yet (nothing picked upstream): there is
+        # no data to send, and the view must not ask for any. A cache miss
+        # (hash "") made it ask, and each request reran the page and resent
+        # every other view's data.
+        data_payload = {
+            "selection_store": initial_state,
+            "hash": "awaiting_filter",
+            "dataChanged": False,
+            "awaitingFilter": True,
+        }
+    elif (
         cache_valid
         and st.session_state[_SENT_HASH_KEY].get(key) == cached_hash
         and not any(k in cached_data for k in _NAVIGATION_KEYS)
@@ -1264,6 +1313,12 @@ def _render_component(
 
     # === PHASE 3: Apply Vue's request FIRST ===
     state_changed = prefetch_changed_state
+    if result is None and _deferred_rerun.get() is not None:
+        # Registered before the view sent anything, so its first value (a
+        # click) is applied before the page renders, like any later one
+        st.session_state.setdefault(_DEFERRED_COMPONENTS_KEY, {}).setdefault(
+            key, (state_manager._session_key, None)
+        )
     if result is not None:
         # Debug logging: what we received from Vue
         if _DEBUG_STATE_SYNC:
@@ -1318,14 +1373,7 @@ def _render_component(
     state = state_manager.get_state_for_vue()
 
     # Check if component has required filters without values
-    filters = getattr(component, "_filters", None) or {}
-    filter_defaults = getattr(component, "_filter_defaults", None) or {}
-
-    awaiting_filter = False
-    for identifier in filters.keys():
-        if state.get(identifier) is None and identifier not in filter_defaults:
-            awaiting_filter = True
-            break
+    awaiting_filter = _awaiting_filter(component, state)
 
     # === Validate interactivity selections BEFORE preparing data ===
     # When filter changes, the current selection may no longer exist
@@ -1457,7 +1505,9 @@ def _render_component(
                 st.session_state[ann_hash_key] = None
             _store_component_annotations(key, None)
 
-        if annotations_changed:
+        if annotations_changed and key in st.session_state.get(
+            _ANNOTATION_READERS_KEY, ()
+        ):
             state_changed = True
 
     # === PHASE 6: Rerun if state changed ===
