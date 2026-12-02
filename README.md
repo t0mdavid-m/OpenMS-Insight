@@ -261,6 +261,17 @@ table.export_data()  # whole table, initial sort
 table.export_data(state)  # as rendered for this selection state
 ```
 
+**The picked row.** `selected_rows(state)` returns the cached rows the table's
+selection points at, with every column, read from the cache with a lazy scan. An
+app that draws something from the picked row of a large table (the spectrum of a
+PSM) looks it up there instead of keeping the whole table in memory:
+
+```python
+psms = Table(cache_id="psms", cache_path=cache_path)  # loaded from its cache
+# Empty when nothing is picked
+row = psms.selected_rows(state_manager.get_state_for_vue())
+```
+
 **Excel export.** With `xlsxwriter` installed (`pip install openms-insight[excel]`),
 the download button of a paginated table opens a menu with CSV and **Excel (.xlsx)**.
 The workbook holds the same rows, with the column titles as its header and list
