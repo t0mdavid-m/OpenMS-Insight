@@ -627,6 +627,10 @@ export interface DeconvolvedSpectrumComponentArgs extends BaseComponentArgs, Mea
   /** Data column whose value tells this spectrum apart (FragmentMatches.spectrum) */
   spectrumKeyColumn?: string | null
   height?: number
+  /** Offer the annotation editor in full screen (an annotation store is set) */
+  annotationEditor?: boolean
+  /** The stored annotations of the spectrum shown (see utils/annotationModel) */
+  annotations?: { scope: string; spectrum: string; document: import('@/utils/annotationModel').AnnotationDocument } | null
 }
 
 /** A fragment ion matched by a ProteinSequenceView, for spectra to mark. */

@@ -1,7 +1,20 @@
 <template>
   <div class="plot-wrapper" :style="cssCustomProperties">
     <PlotToolbar :plot-id="id" :tools="toolbarTools" :stepper="args.stepper" :settings="args.toolbarSettings" />
-    <div :id="id" class="plot-container" :style="{ minHeight: `${layout.height}px` }"></div>
+    <AnnotationEditor
+      :state="annotation"
+      :active="editorVisible"
+      v-model:tool="editorTool"
+      v-model:selected-label-id="selectedLabelId"
+      :raw-peaks="isMzMode"
+      :default-colors="baseFragmentColors"
+      :has-sequence="!!fragmentMatches?.proteoform"
+      :fragments="fragmentMatches?.fragments || []"
+      :picked-peak="pickedPeak"
+      :text-color="theme?.textColor || '#262730'"
+    >
+      <div :id="id" class="plot-container" :style="{ minHeight: `${layout.height}px` }"></div>
+    </AnnotationEditor>
     <MeasureHint v-if="args.measure" :measure="measure" />
     <PeakHoverTip
       :tip="hover.tip"
@@ -32,7 +45,7 @@ import Plotly from '@/plotly/basic'
 import { Streamlit, type Theme } from 'streamlit-component-lib'
 import { useStreamlitDataStore } from '@/stores/streamlit-data'
 import { useSelectionStore } from '@/stores/selection'
-import type { DeconvolvedSpectrumComponentArgs, FragmentMatches } from '@/types/component'
+import type { DeconvolvedSpectrumComponentArgs, FragmentMatches, MatchedFragmentIon } from '@/types/component'
 import {
   fragmentMarks,
   matchesSpectrum,
@@ -54,6 +67,27 @@ import { imageFormatOf } from '@/utils/imageExport'
 import { downloadTool } from '@/utils/plotlyDownload'
 import { TOOLBAR_HEIGHT, type PlotTool, type ToolIcon } from '@/utils/plotTools'
 import PlotToolbar from './PlotToolbar.vue'
+import AnnotationEditor, { type AnnotationTool } from './AnnotationEditor.vue'
+import { useAnnotationDocument } from '@/composables/useAnnotationDocument'
+import { fullscreen } from '@/utils/fullscreen'
+import { staged, stageMain } from '@/utils/stage'
+import {
+  editFragments,
+  formatLabel,
+  insetOf,
+  labelFormatOf,
+  marksOf,
+  newLabelId,
+  peakAt,
+  residuesOf,
+  sequenceInset,
+  type AnnotationLabel,
+  type AnnotationVersion,
+  type PeakContext,
+} from '@/utils/annotationModel'
+
+/** Height of the editor's versions bar, taken from the plot in full screen */
+const EDITOR_BAR_HEIGHT = 36
 
 type Mode = 'deconvolved' | 'annotated' | 'ladder' | 'ladder-annotated'
 
@@ -202,7 +236,7 @@ let plotIdCounter = 0
 
 export default defineComponent({
   name: 'PlotlyDeconvolvedSpectrum',
-  components: { MeasureHint, PeakHoverTip, PlotToolbar },
+  components: { AnnotationEditor, MeasureHint, PeakHoverTip, PlotToolbar },
   props: {
     args: {
       type: Object as PropType<DeconvolvedSpectrumComponentArgs>,
@@ -221,7 +255,25 @@ export default defineComponent({
     const zoom = useZoomState(() => props.args.zoomIdentifier)
     const navigation = useXNavigation()
     const hover = usePeakHover()
-    return { streamlitDataStore, selectionStore, measure, pinZoom, zoom, hover, zoomStamp: zoom.stamp, navigation, uniqueId: `deconv-spectrum-${++plotIdCounter}` }
+    const annotation = useAnnotationDocument(
+      () => props.args.annotations,
+      (event) => streamlitDataStore.sendEvent(event),
+    )
+    return {
+      streamlitDataStore,
+      selectionStore,
+      measure,
+      pinZoom,
+      zoom,
+      hover,
+      zoomStamp: zoom.stamp,
+      navigation,
+      annotation,
+      fullscreen,
+      staged,
+      stageMain,
+      uniqueId: `deconv-spectrum-${++plotIdCounter}`,
+    }
   },
   data() {
     return {
@@ -234,6 +286,16 @@ export default defineComponent({
       fragmentIonsVisible: true,
       // Drilled down from the ladder view into the raw peaks of a mass
       drilledDown: false,
+      // Annotation editor (full screen)
+      editorTool: 'select' as AnnotationTool,
+      // The peak picked with the fragment ion tool, to assign an ion to
+      pickedPeak: null as { x: number; axis: 'mass' | 'mz'; charge?: number } | null,
+      selectedLabelId: null as string | null,
+      // Size of the plot area, for the sequence inset (pixels)
+      plotSize: { width: 0, height: 0 },
+      // Where the user labels start in layout.annotations, and their ids
+      labelOffset: 0,
+      drawnLabelIds: [] as string[],
     }
   },
   computed: {
@@ -391,14 +453,18 @@ export default defineComponent({
     hasFragmentMatches(): boolean {
       return (this.fragmentMatches?.fragments.length ?? 0) > 0
     },
+    /** The fragment ions shown: the matched ones as the user edited them */
+    shownFragments(): MatchedFragmentIon[] {
+      return editFragments(this.fragmentMatches?.fragments || [], this.version.fragment_edits, this.MassValues)
+    },
     /** Masses and raw peaks the fragment ions explain */
     fragmentMarks(): FragmentMarks | null {
       const matches = this.fragmentMatches
-      if (!matches || matches.fragments.length === 0) return null
+      if (!matches || this.shownFragments.length === 0) return null
       const intensities = this.row[this.args.massIntensityColumn]
       const peakIntensities = this.args.peakIntensityColumn ? this.row[this.args.peakIntensityColumn] : undefined
       return fragmentMarks(
-        matches,
+        { ...matches, fragments: this.shownFragments },
         this.MassValues,
         Array.isArray(intensities) ? (intensities as number[]) : [],
         this.MZValues,
@@ -954,17 +1020,107 @@ export default defineComponent({
       if (this.annotationsVisible) traces.push(...this.annotationData.traces)
       return traces
     },
-    fragmentColors(): Record<FragmentKind, string> {
+    baseFragmentColors(): Record<FragmentKind, string> {
       return {
         N: this.styling.nTermColor,
         C: this.styling.cTermColor,
         I: this.styling.internalColor,
       }
     },
+    /** The editor is shown: annotations stored, full screen, this view large */
+    /** The peak the fragment ion tool will assign an ion to */
+    pickedPeakShapes(): Record<string, unknown>[] {
+      if (!this.editorVisible || this.editorTool !== 'fragments' || !this.pickedPeak) return []
+      return [
+        {
+          type: 'line',
+          xref: 'x',
+          yref: 'paper',
+          x0: this.pickedPeak.x,
+          x1: this.pickedPeak.x,
+          y0: 0,
+          y1: 1,
+          line: { color: '#ff7501', width: 1.5, dash: 'dot' },
+        },
+      ]
+    },
+    editorVisible(): boolean {
+      return (
+        !!this.args.annotationEditor &&
+        !!this.args.annotations &&
+        this.fullscreen &&
+        (!this.staged || this.stageMain)
+      )
+    },
+    /** The annotation drawn: the draft of the active version (empty: the default) */
+    version(): AnnotationVersion {
+      return this.args.annotations ? this.annotation.draft.value || {} : {}
+    },
+    versionJson(): string {
+      return JSON.stringify(this.version)
+    },
+    fragmentColors(): Record<FragmentKind, string> {
+      return { ...this.baseFragmentColors, ...(this.version.fragment_colors || {}) } as Record<FragmentKind, string>
+    },
+    /** The user's peak labels on the shown axis */
+    userLabels(): AnnotationLabel[] {
+      const axis = this.isMzMode ? 'mz' : 'mass'
+      return (this.version.labels || []).filter((label) => (label.axis || 'mass') === axis)
+    },
+    userLabelAnnotations(): Partial<Plotly.Annotations>[] {
+      const xs = this.xColumnValues
+      const ys = this.yColumnValues
+      const text = this.theme?.textColor || '#262730'
+      return this.userLabels.map((label) => {
+        const i = peakAt(xs, label.mass, label.tol_ppm)
+        const context = i >= 0 ? this.peakContext(i) : { mass: label.mass }
+        const format = labelFormatOf(this.version, this.isMzMode, label)
+        let content = formatLabel(label, context, format) || '·'
+        if (label.bold) content = `<b>${content}</b>`
+        const color = label.color || text
+        const selected = this.editorVisible && label.id === this.selectedLabelId
+        return {
+          x: i >= 0 ? xs[i] : label.mass,
+          y: i >= 0 ? ys[i] : 0,
+          xref: 'x',
+          yref: 'y',
+          text: content,
+          showarrow: true,
+          arrowhead: 0,
+          arrowwidth: 1,
+          arrowcolor: label.leader === false ? 'rgba(0,0,0,0)' : color,
+          ax: label.dx,
+          ay: label.dy,
+          font: { size: label.size || 12, color },
+          bordercolor: selected ? color : 'rgba(0,0,0,0)',
+          borderwidth: 1,
+          borderpad: 2,
+          captureevents: this.editorVisible,
+        } as Partial<Plotly.Annotations>
+      })
+    },
+    /** The sequence with its cleavages, in a corner of the plot */
+    insetDrawing(): { shapes: Partial<Plotly.Shape>[]; annotations: Partial<Plotly.Annotations>[] } {
+      const proteoform = this.fragmentMatches?.proteoform
+      const options = insetOf(this.version)
+      if (!proteoform || !options.show) return { shapes: [], annotations: [] }
+      return sequenceInset(
+        residuesOf(proteoform.proforma, proteoform.sequence),
+        this.shownFragments,
+        options,
+        this.fragmentColors,
+        this.plotSize,
+        {
+          text: this.theme?.textColor || '#262730',
+          background: this.theme?.backgroundColor || 'white',
+          modColor: this.styling.highlightColor,
+        },
+      )
+    },
     /** Sticks of the fragment ions, one trace per kind, with the ion names on hover */
     fragmentTraces(): Plotly.Data[] {
       const marks = this.fragmentMarks
-      if (!marks || this.fragmentKindPos.length === 0) return []
+      if (!marks || this.fragmentKindPos.length === 0 || !marksOf(this.version).show) return []
       const traces: Plotly.Data[] = []
       for (const kind of FRAGMENT_KINDS) {
         const x = this.plotData[`${kind}_x`]
@@ -985,7 +1141,8 @@ export default defineComponent({
     /** Ion names above their peaks, as many as fit */
     fragmentLabelAnnotations(): Partial<Plotly.Annotations>[] {
       const marks = this.fragmentMarks
-      if (!marks || this.fragmentKindPos.length === 0) return []
+      const options = marksOf(this.version)
+      if (!marks || this.fragmentKindPos.length === 0 || !options.show || !options.labels) return []
       const labels: FragmentLabel[] = this.isMzMode ? marks.peakLabels : marks.massLabels
       const [x0, x1] = this.xRange
       const pixelsPerX = this.xAxisPixelLength() / Math.max(x1 - x0, 1e-9)
@@ -1010,14 +1167,14 @@ export default defineComponent({
         textangle: '-90',
         text: label.text,
         showarrow: false,
-        font: { size: 11, color: this.fragmentColors[label.kind] },
+        font: { size: options.size, color: this.fragmentColors[label.kind] },
       }))
     },
     layout(): Partial<Plotly.Layout> {
       return {
         title: { text: `<b>${this.currentTitle}</b>` },
         showlegend: false,
-        height: (this.args.height || 400) - TOOLBAR_HEIGHT,
+        height: (this.args.height || 400) - TOOLBAR_HEIGHT - (this.editorVisible ? EDITOR_BAR_HEIGHT : 0),
         xaxis: {
           title: { text: this.xAxisLabel },
           showgrid: false,
@@ -1047,12 +1204,17 @@ export default defineComponent({
           ...this.isolationWindowShapes,
           ...this.annotationData.shapes,
           ...this.measureOverlay.shapes,
+          ...this.insetDrawing.shapes,
+          ...this.pickedPeakShapes,
         ],
         annotations: [
           ...this.isolationWindowAnnotations,
           ...this.fragmentLabelAnnotations,
           ...this.annotationData.annotations,
           ...this.measureOverlay.annotations,
+          ...this.insetDrawing.annotations,
+          // The user's labels last: their index is mapped back on a drag
+          ...this.userLabelAnnotations,
         ],
       }
     },
@@ -1090,6 +1252,8 @@ export default defineComponent({
       return {
         '--annotation-background': this.styling.annotationColors.background,
         '--button-hover-color': this.styling.annotationColors.buttonHover,
+        // The editor's bars follow the app's theme (light or dark)
+        '--editor-panel-background': this.theme?.secondaryBackgroundColor || '#f0f2f6',
       }
     },
   },
@@ -1172,10 +1336,45 @@ export default defineComponent({
     drilledDown() {
       this.requestGraph()
     },
+    // By value: the draft is replaced on every edit
+    versionJson() {
+      this.requestGraph()
+    },
+    editorVisible() {
+      this.requestGraph()
+    },
+    editorTool() {
+      this.requestGraph()
+    },
+    selectedLabelId() {
+      this.requestGraph()
+    },
   },
   mounted() {
     this.applyIncomingZoom()
     this.requestGraph()
+    // The plot keeps the width it was drawn at: draw it again when its box
+    // changes (full screen, the editor's panels, linked views beside it)
+    const element = document.getElementById(this.id)
+    if (element && typeof ResizeObserver !== 'undefined') {
+      let width = element.clientWidth
+      let pending = 0
+      const observer = new ResizeObserver(() => {
+        if (pending) return
+        pending = requestAnimationFrame(() => {
+          pending = 0
+          const now = element.clientWidth
+          if (Math.abs(now - width) < 2) return
+          width = now
+          if (this.isDataReady) this.requestGraph()
+        })
+      })
+      observer.observe(element)
+      ;(this as unknown as { resizeObserver?: ResizeObserver }).resizeObserver = observer
+    }
+  },
+  beforeUnmount() {
+    ;(this as unknown as { resizeObserver?: ResizeObserver }).resizeObserver?.disconnect()
   },
   methods: {
     /** Show a zoom set from outside; false if none came. */
@@ -1395,6 +1594,96 @@ export default defineComponent({
       this.resetManualState()
       this.requestGraph()
     },
+    /** What a label can say about the drawn mass or peak i. */
+    peakContext(i: number): PeakContext {
+      const intensity = this.yColumnValues[i]
+      const ion = this.ionNames(i)?.replace(/<br>/g, ', ')
+      if (!this.isMzMode) {
+        const charges = [...new Set(this.highlightFor(i).charges)].sort((a, b) => a - b)
+        return { mass: this.MassValues[i], intensity, charges, ion }
+      }
+      const mz = this.xColumnValues[i]
+      // The mass whose signal peaks hold this one, and its charge there
+      const tolerance = Math.max(mz * 5e-6, 1e-4)
+      for (let m = 0; m < this.mzSignals.length; m++) {
+        const group = this.mzSignals[m]
+        if (!Array.isArray(group)) continue
+        for (const signal of group) {
+          if (Array.isArray(signal) && signal.length >= 4 && Math.abs(signal[1] - mz) <= tolerance) {
+            return { mz, intensity, charges: [signal[3]], mass: this.MassValues[m], ion }
+          }
+        }
+      }
+      return { mz, intensity, ion }
+    },
+    /** In the fragment ion tool a click picks the nearest mass or peak. */
+    pickPeakAt(x: number): void {
+      const xs = this.xColumnValues
+      if (xs.length === 0) return
+      let nearest = 0
+      for (let i = 1; i < xs.length; i++) {
+        if (Math.abs(xs[i] - x) < Math.abs(xs[nearest] - x)) nearest = i
+      }
+      const peak = xs[nearest]
+      if (!this.isMzMode) {
+        this.pickedPeak = { x: peak, axis: 'mass' }
+        return
+      }
+      const context = this.peakContext(nearest)
+      this.pickedPeak = { x: peak, axis: 'mz', charge: context.charges?.[0] }
+    },
+    /** In the label tool a click labels the nearest mass or peak. */
+    addLabelAt(x: number): void {
+      const xs = this.xColumnValues
+      if (xs.length === 0) return
+      let nearest = 0
+      for (let i = 1; i < xs.length; i++) {
+        if (Math.abs(xs[i] - x) < Math.abs(xs[nearest] - x)) nearest = i
+      }
+      const peak = xs[nearest]
+      const existing = this.userLabels.find((label) => peakAt([peak], label.mass, label.tol_ppm) === 0)
+      if (existing) {
+        this.selectedLabelId = existing.id
+        return
+      }
+      const label: AnnotationLabel = {
+        id: newLabelId(),
+        mass: peak,
+        tol_ppm: 10,
+        text: '',
+        dx: 0,
+        dy: -40,
+        leader: true,
+        axis: this.isMzMode ? 'mz' : 'mass',
+      }
+      this.annotation.change((version) => {
+        version.labels = [...(version.labels || []), label]
+      })
+      this.selectedLabelId = label.id
+    },
+    /** A label dragged in the editor: its new offset. */
+    onLabelDrag(eventData: Record<string, unknown>): boolean {
+      const moved = new Map<string, { dx?: number; dy?: number }>()
+      for (const [key, value] of Object.entries(eventData)) {
+        const match = /^annotations\[(\d+)\]\.(ax|ay)$/.exec(key)
+        if (!match) continue
+        const id = this.drawnLabelIds[Number(match[1]) - this.labelOffset]
+        if (!id) continue
+        const entry = moved.get(id) || {}
+        if (match[2] === 'ax') entry.dx = Math.round(Number(value))
+        else entry.dy = Math.round(Number(value))
+        moved.set(id, entry)
+      }
+      if (moved.size === 0) return false
+      this.annotation.change((version) => {
+        version.labels = (version.labels || []).map((label) => {
+          const entry = moved.get(label.id)
+          return entry ? { ...label, dx: entry.dx ?? label.dx, dy: entry.dy ?? label.dy } : label
+        })
+      }, `drag-${[...moved.keys()].join(',')}`)
+      this.selectedLabelId = [...moved.keys()][0]
+      return true
+    },
     /** The fragment ions marked at a drawn mass or peak, for the read-out. */
     ionNames(index: number): string | undefined {
       const marks = this.fragmentMarks
@@ -1431,6 +1720,18 @@ export default defineComponent({
       // The mass or peak the read-out shows, so a click selects what is shown
       const shown = eventData.event ? this.hover.indexAt(eventData.event) : undefined
       if (shown !== undefined) eventData = { points: [{ x: this.xColumnValues[shown] }] }
+      // The label tool labels the peak clicked instead of selecting it
+      if (this.editorVisible && this.editorTool === 'label') {
+        const x = eventData.points?.[0]?.x
+        if (typeof x === 'number') this.addLabelAt(x)
+        return
+      }
+      // The fragment ion tool picks the peak to assign an ion to
+      if (this.editorVisible && this.editorTool === 'fragments') {
+        const x = eventData.points?.[0]?.x
+        if (typeof x === 'number') this.pickPeakAt(x)
+        return
+      }
       // In measure mode a click picks the nearest mass or peak, not a selection
       if (this.measure.active) {
         const x = eventData.points?.[0]?.x
@@ -1462,6 +1763,7 @@ export default defineComponent({
     },
     onRelayout(eventData: Record<string, unknown>): void {
       this.hover.hide()
+      if (this.editorVisible && this.onLabelDrag(eventData)) return
       if (eventData['xaxis.range[0]'] !== undefined && eventData['xaxis.range[1]'] !== undefined) {
         const newXRange = [eventData['xaxis.range[0]'] as number, eventData['xaxis.range[1]'] as number]
         if (newXRange[0] < 0) newXRange[0] = 0
@@ -1493,12 +1795,28 @@ export default defineComponent({
     async graph(): Promise<void> {
       const element = document.getElementById(this.id)
       if (!element) return
-      const plot = (await Plotly.newPlot(element, this.traces, this.layout, {
+      const layout = this.layout
+      const labels = this.userLabelAnnotations.length
+      this.labelOffset = (layout.annotations?.length || 0) - labels
+      this.drawnLabelIds = this.userLabels.map((label) => label.id)
+      const plot = (await Plotly.newPlot(element, this.traces, layout, {
         modeBarButtonsToRemove: ['toImage', 'sendDataToCloud'],
         displaylogo: false,
         // The wheel is handled by useXNavigation (x only)
         scrollZoom: false,
+        // In the editor the user's labels can be dragged by their text
+        edits: { annotationTail: this.editorVisible },
       })) as unknown as { on: (event: string, handler: (data: never) => void) => void }
+      plot.on('plotly_clickannotation', (eventData: { index?: number }) => {
+        const id = this.drawnLabelIds[(eventData.index ?? -1) - this.labelOffset]
+        if (id && this.editorVisible) this.selectedLabelId = id
+      })
+      // The inset is laid out in pixels of the plot area
+      const size = (element as unknown as { _fullLayout?: { _size?: { w: number; h: number } } })._fullLayout?._size
+      if (size && (Math.abs(size.w - this.plotSize.width) > 1 || Math.abs(size.h - this.plotSize.height) > 1)) {
+        this.plotSize = { width: size.w, height: size.h }
+        if (insetOf(this.version).show && this.fragmentMatches?.proteoform) this.requestGraph()
+      }
       plot.on('plotly_relayout', (eventData: Record<string, unknown>) => this.onRelayout(eventData))
       plot.on('plotly_click', (eventData: { points?: Array<{ x: number }>; event?: MouseEvent }) => {
         ;(element as HTMLElement & { _plotlyClickAt?: number })._plotlyClickAt = performance.now()

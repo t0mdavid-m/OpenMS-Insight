@@ -10,6 +10,7 @@
       :text="componentArgs.help"
       floating
     />
+    <LinkedViewsMenu v-if="stageMain" :identifiers="ownIdentifiers" />
     <component
       :is="currentComponent"
       :args="shownArgs"
@@ -39,6 +40,8 @@ import { Streamlit, type RenderData } from 'streamlit-component-lib'
 import type { ComponentArgs, ComponentLayout } from './types/component'
 import { applyAppTheme } from './utils/appTheme'
 import { fullscreen, resizePlots, screenHeight } from './utils/fullscreen'
+import { identifiersOf, registerFrame, stageMain } from './utils/stage'
+import LinkedViewsMenu from './components/common/LinkedViewsMenu.vue'
 import HelpIcon from './components/common/HelpIcon.vue'
 
 // Height of the view with its data, measured; sent along with the next state
@@ -63,6 +66,7 @@ export default defineComponent({
   name: 'App',
   components: {
     HelpIcon,
+    LinkedViewsMenu,
     TabulatorTable,
     PlotlyLineplot,
     PlotlyHeatmap,
@@ -284,7 +288,7 @@ export default defineComponent({
       { immediate: true }
     )
 
-    return { streamlitDataStore, selectionStore, helpState, fullscreen, screenHeight }
+    return { streamlitDataStore, selectionStore, helpState, fullscreen, screenHeight, stageMain }
   },
   data() {
     return {
@@ -292,6 +296,11 @@ export default defineComponent({
     }
   },
   computed: {
+    /** Identifiers this view filters by or selects (its links to other views). */
+    ownIdentifiers(): string[] {
+      const args = this.componentArgs
+      return args ? identifiersOf(toRaw(args) as unknown as Record<string, unknown>) : []
+    },
     /**
      * Get the component args from the first (and only) component in the layout.
      * Python sends: components: [[{componentArgs: {...}}]]
@@ -399,6 +408,21 @@ export default defineComponent({
       () => !!this.streamlitDataStore.hash,
       (hasData: boolean) => {
         if (hasData) this.$nextTick(() => this.reportViewHeight())
+      },
+      { immediate: true }
+    )
+    // Tell the page's other views about this one, so that one shown full
+    // screen can show it beside itself (it shares a selection identifier)
+    this.$watch(
+      () => this.componentArgs,
+      (args: ComponentArgs | undefined) => {
+        if (!args?.componentType) return
+        const plain = toRaw(args) as unknown as Record<string, unknown>
+        registerFrame({
+          type: String(args.componentType),
+          title: String(plain.title || plain.plotTitle || args.componentType),
+          identifiers: identifiersOf(plain),
+        })
       },
       { immediate: true }
     )

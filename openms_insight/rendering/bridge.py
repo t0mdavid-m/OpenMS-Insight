@@ -518,6 +518,19 @@ def _get_validation_filter_groups(
     ]
 
 
+def _link_identifiers(component: "BaseComponent") -> list[str]:
+    """Identifiers a component filters by or writes: filters and interactivity."""
+    found: list[str] = []
+    for filters, _defaults in _get_validation_filter_groups(component):
+        found.extend(filters or {})
+    found.extend(getattr(component, "_interactivity", None) or {})
+    return [
+        i
+        for i in dict.fromkeys(found)
+        if isinstance(i, str) and not i.endswith("_page")
+    ]
+
+
 def _apply_auto_selection(
     component: "BaseComponent",
     component_id: str,
@@ -1113,6 +1126,11 @@ def _render_component(
     toolbar_settings = getattr(component, "_toolbar_settings", None)
     if toolbar_settings:
         component_args["toolbarSettings"] = toolbar_settings
+    # The identifiers the view filters by or selects, so that a view shown full
+    # screen can find the views linked to it on the page (its sidebar)
+    linked = _link_identifiers(component)
+    if linked:
+        component_args["linkIdentifiers"] = linked
 
     # Batch resend: if any component requested data in previous run, clear ALL hashes
     if st.session_state.get(_BATCH_RESEND_KEY):
