@@ -66,10 +66,12 @@ export default defineConfig({
       // keep them for good: every view is an iframe of its own, and without a
       // cache lifetime each one asks again for every script and stylesheet.
       // A new release changes the names, never the content behind a name.
+      // They go in their own folder, hashed/, so a server can tell them from
+      // files whose content may change behind their name by the path alone.
       output: {
-        entryFileNames: 'assets/[name]-[hash].js',
-        chunkFileNames: 'assets/[name]-[hash].js',
-        assetFileNames: 'assets/[name]-[hash].[ext]'
+        entryFileNames: 'hashed/[name]-[hash].js',
+        chunkFileNames: 'hashed/[name]-[hash].js',
+        assetFileNames: 'hashed/[name]-[hash].[ext]'
       }
     }
   },
