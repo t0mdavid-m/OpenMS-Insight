@@ -62,10 +62,14 @@ export default defineConfig({
     // chunks: some views rely on styles another view's component brings
     cssCodeSplit: false,
     rollupOptions: {
+      // File names carry a hash of their content, so a server may let browsers
+      // keep them for good: every view is an iframe of its own, and without a
+      // cache lifetime each one asks again for every script and stylesheet.
+      // A new release changes the names, never the content behind a name.
       output: {
-        entryFileNames: 'assets/[name].js',
-        chunkFileNames: 'assets/[name].js',
-        assetFileNames: 'assets/[name].[ext]'
+        entryFileNames: 'assets/[name]-[hash].js',
+        chunkFileNames: 'assets/[name]-[hash].js',
+        assetFileNames: 'assets/[name]-[hash].[ext]'
       }
     }
   },
