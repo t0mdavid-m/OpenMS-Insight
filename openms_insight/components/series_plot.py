@@ -11,7 +11,13 @@ from ..core.measure import (
     validate_measure,
 )
 from ..core.multi_select import match_selection
+from ..core.mz_window import (
+    mz_window_args,
+    validate_window_identifier,
+    validate_window_tolerance,
+)
 from ..core.registry import register_component
+from ..core.x_markers import validate_x_markers, x_marker_args
 from ..core.zoom import validate_zoom_identifier, zoom_args
 from ..preprocessing.filtering import compute_dataframe_hash, filter_and_collect_cached
 
@@ -101,6 +107,9 @@ class SeriesPlot(BaseComponent):
         switch_names: dict[str, str] | None = None,
         switch_default: str | None = None,
         clear_identifiers: list[str] | None = None,
+        x_markers: dict[str, float] | list[dict[str, Any]] | None = None,
+        window_identifier: str | None = None,
+        window_tolerance: float | str = 0.01,
         **kwargs,
     ):
         """
@@ -215,6 +224,21 @@ class SeriesPlot(BaseComponent):
                 made, and ``switch_identifier``). Its tooltip counts the
                 entries of the first one holding a list. None (default) draws
                 no button. Render-time only.
+            x_markers: Positions on the x axis to mark, as ``{label: x}`` or
+                a list of ``{'x', 'label', 'color'}`` dicts (default None),
+                e.g. the retention time of the spectrum shown elsewhere. Each
+                gets a dotted guide in its own colour and its label, and a
+                Markers switch in the toolbar hides them. Render-time only:
+                not part of the cache.
+            window_identifier: State identifier of an x range to shade
+                (default None), e.g. the range another plot is zoomed to. The
+                value there is ``[low, high]``, a centre (widened by
+                ``window_tolerance``), a stored zoom (``{"x": [low, high]}``
+                or a heatmap's ``{"xRange": [low, high]}``, whose x range is
+                shaded), or None for no band. Render-time only: not part of
+                the cache.
+            window_tolerance: Half-width of the band around a stored centre,
+                as for LinePlot (default 0.01).
             **kwargs: Additional configuration options.
         """
         if y_range_mode not in ("nonnegative", "tozero", "normal"):
@@ -307,6 +331,12 @@ class SeriesPlot(BaseComponent):
 
         # Render-time option, kept out of the cache config (see core/zoom.py)
         self._zoom_identifier = validate_zoom_identifier(zoom_identifier)
+
+        # Render-time options, kept out of the cache config (see core/x_markers.py
+        # and core/mz_window.py)
+        self._x_markers = validate_x_markers(x_markers)
+        self._window_identifier = validate_window_identifier(window_identifier)
+        self._window_tolerance = validate_window_tolerance(window_tolerance)
 
         super().__init__(
             cache_id=cache_id,
@@ -578,6 +608,8 @@ class SeriesPlot(BaseComponent):
         args.update(measure_args(self._measure))
         args.update(image_format_args(self._image_format))
         args.update(zoom_args(self._zoom_identifier))
+        args.update(x_marker_args(self._x_markers, None))
+        args.update(mz_window_args(self._window_identifier, self._window_tolerance))
         if self._view_column:
             args["viewColumn"] = self._view_column
             # Lists keep the order of view_names through JSON
