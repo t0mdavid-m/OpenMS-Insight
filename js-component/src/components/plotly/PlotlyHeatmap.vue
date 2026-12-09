@@ -99,6 +99,25 @@ const ZOOM_IN_ICON = 'M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 
 const ZOOM_OUT_ICON = 'M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14zM7 9h5v1H7z'
 const FULL_VIEW_ICON = 'M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z'
 
+/** Polygons of a box's outline, each a flat [x0, y0, x1, y1, ...] list; [] for its rectangle. */
+function boxPolygons(box: HeatmapBox): number[][] {
+  if (!box.outline) return []
+  try {
+    const parsed = JSON.parse(box.outline)
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter((p): p is number[] => Array.isArray(p) && p.length >= 6 && p.length % 2 === 0)
+  } catch {
+    return []
+  }
+}
+
+/** SVG path of a closed polygon, for a Plotly path shape. */
+function polygonPath(p: number[]): string {
+  const parts: string[] = []
+  for (let i = 0; i < p.length; i += 2) parts.push(`${i === 0 ? 'M' : 'L'}${p[i]},${p[i + 1]}`)
+  return parts.join(' ') + ' Z'
+}
+
 function formatValue(v: number): string {
   if (!Number.isFinite(v)) return '-'
   const a = Math.abs(v)
@@ -853,8 +872,20 @@ export default defineComponent({
       const x: (number | null)[] = []
       const y: (number | null)[] = []
       for (const b of this.boxRows) {
-        x.push(b.x0, b.x1, b.x1, b.x0, b.x0, null)
-        y.push(b.y0, b.y0, b.y1, b.y1, b.y0, null)
+        const polygons = boxPolygons(b)
+        if (polygons.length === 0) {
+          x.push(b.x0, b.x1, b.x1, b.x0, b.x0, null)
+          y.push(b.y0, b.y0, b.y1, b.y1, b.y0, null)
+          continue
+        }
+        for (const p of polygons) {
+          for (let i = 0; i < p.length; i += 2) {
+            x.push(p[i])
+            y.push(p[i + 1])
+          }
+          x.push(p[0], null)
+          y.push(p[1], null)
+        }
       }
       const label = this.args.boxes?.label
       return {
@@ -927,18 +958,16 @@ export default defineComponent({
     selectedBoxShapes(): Partial<Plotly.Shape>[] {
       const selected = this.selectedBoxId
       if (selected === undefined || selected === null) return []
+      const line = { color: this.args.boxes?.color || '#2ca02c', width: 3 }
       return this.boxRows
         .filter((b) => b.id === selected)
-        .map((b) => ({
-          type: 'rect',
-          xref: 'x',
-          yref: 'y',
-          x0: b.x0,
-          x1: b.x1,
-          y0: b.y0,
-          y1: b.y1,
-          line: { color: this.args.boxes?.color || '#2ca02c', width: 3 },
-        })) as Partial<Plotly.Shape>[]
+        .flatMap((b): Partial<Plotly.Shape>[] => {
+          const polygons = boxPolygons(b)
+          if (polygons.length === 0) {
+            return [{ type: 'rect', xref: 'x', yref: 'y', x0: b.x0, x1: b.x1, y0: b.y0, y1: b.y1, line }]
+          }
+          return polygons.map((p) => ({ type: 'path', xref: 'x', yref: 'y', path: polygonPath(p), line }))
+        }) as Partial<Plotly.Shape>[]
     },
 
     /**

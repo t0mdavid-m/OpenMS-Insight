@@ -294,6 +294,8 @@ export interface HeatmapBox {
   y0: number
   y1: number
   id?: unknown
+  /** JSON of the box's polygons, [[x0, y0, x1, y1, ...], ...], drawn instead of the rectangle */
+  outline?: string | null
 }
 
 /**
