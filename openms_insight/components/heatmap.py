@@ -1,5 +1,6 @@
 """Heatmap component using Plotly scattergl."""
 
+import json
 import math
 from typing import Any
 
@@ -1716,6 +1717,7 @@ class Heatmap(BaseComponent):
         label: str | None = None,
         color: str = "#2ca02c",
         max_boxes: int = 5000,
+        outline_column: str | None = None,
     ) -> "Heatmap":
         """
         Draw rectangles over the points, e.g. the extent of LC-MS features.
@@ -1736,6 +1738,13 @@ class Heatmap(BaseComponent):
             label: Legend name of the boxes (default: no legend entry).
             color: Line colour of the boxes.
             max_boxes: Most boxes sent per render.
+            outline_column: Column with the shape of each box, drawn in place
+                of its rectangle (e.g. the convex hulls of a feature's mass
+                traces). A row holds one polygon as a flat list
+                ``[x0, y0, x1, y1, ...]`` or several as a list of such lists;
+                each polygon is drawn closed. A row without one keeps its
+                rectangle. Clicks and the zoom filter still use the
+                rectangle given by ``x_range`` and ``y_range``.
 
         Returns:
             Self for method chaining
@@ -1753,13 +1762,25 @@ class Heatmap(BaseComponent):
         }
         if id_column is not None:
             columns[id_column] = "id"
+        if outline_column is not None:
+            columns[outline_column] = "outline"
         frame = boxes.lazy() if isinstance(boxes, pl.DataFrame) else boxes
         frame = frame.select(
             [pl.col(src).alias(dst) for src, dst in columns.items()]
         ).collect()
-        self._boxes = frame.with_columns(
+        frame = frame.with_columns(
             pl.col(c).cast(pl.Float64) for c in ("x0", "x1", "y0", "y1")
         )
+        if outline_column is not None:
+            # JSON text keeps nested lists intact on their way to the browser
+            frame = frame.with_columns(
+                pl.Series(
+                    "outline",
+                    [_outline_json(v) for v in frame["outline"].to_list()],
+                    dtype=pl.Utf8,
+                )
+            )
+        self._boxes = frame
         self._boxes_config = {
             "selection": selection,
             "label": label,
@@ -1822,3 +1843,20 @@ class Heatmap(BaseComponent):
         if y_label is not None:
             self._y_label = y_label
         return self
+
+
+def _outline_json(value: Any) -> str | None:
+    """Polygons of one box as JSON ``[[x0, y0, x1, y1, ...], ...]``, or None."""
+    if value is None:
+        return None
+    polygons = list(value)
+    if polygons and not isinstance(polygons[0], (list, tuple, pl.Series)):
+        polygons = [polygons]
+    out = []
+    for polygon in polygons:
+        if polygon is None:
+            continue
+        flat = [float(v) for v in polygon]
+        if len(flat) >= 6 and len(flat) % 2 == 0:
+            out.append(flat)
+    return json.dumps(out) if out else None
