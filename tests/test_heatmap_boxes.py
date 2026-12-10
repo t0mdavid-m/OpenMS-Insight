@@ -153,8 +153,8 @@ def test_outlines_reach_vue_as_json(mock_streamlit, temp_cache_dir, points):
         [1.0, 110.0, 3.0, 110.0, 2.0, 110.5],
         [1.0, 111.0, 3.0, 111.0, 2.0, 110.8],
     ]
-    assert boxes["outline"][1] is None
-    assert boxes["outline"][2] is None
+    # A missing outline is null (None, or NaN with pandas' string dtype)
+    assert boxes["outline"][1:].isna().all()
 
 
 def test_a_flat_outline_is_one_polygon(
