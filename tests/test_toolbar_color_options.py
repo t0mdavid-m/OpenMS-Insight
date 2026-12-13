@@ -151,3 +151,34 @@ def test_clustered_heatmap_colorbar_editor_flag(
         build("fixed", colorbar_editor=False)._get_component_args()["colorbarEditor"]
         is False
     )
+
+
+def test_point_color_column_reaches_payload_and_args(
+    mock_streamlit, temp_cache_dir, peaks
+):
+    """Each point keeps its own CSS color, also in a zoomed level."""
+    colored = peaks.with_columns(
+        pl.when(pl.col("network") == "Airport")
+        .then(pl.lit("#ff3c3c"))
+        .otherwise(pl.lit("rgb(60, 140, 255)"))
+        .alias("paint")
+    )
+    plot = _heatmap(colored, temp_cache_dir, "paint", point_color_column="paint")
+
+    for state in (
+        {},
+        {"heatmap_zoom": {"xRange": [100.0, 400.0], "yRange": [1000.0, 9000.0]}},
+    ):
+        data = plot._prepare_vue_data(state)["heatmapData"]
+        assert "paint" in data.columns
+        assert set(data["paint"]) <= {"#ff3c3c", "rgb(60, 140, 255)"}
+
+    assert plot._get_component_args()["pointColorColumn"] == "paint"
+    assert "pointColorColumn" not in _heatmap(
+        colored, temp_cache_dir, "paint"
+    )._get_component_args()
+
+
+def test_point_color_column_must_exist(mock_streamlit, temp_cache_dir, peaks):
+    with pytest.raises(ValueError, match="point_color_column='paint'"):
+        _heatmap(peaks, temp_cache_dir, "no-paint", point_color_column="paint")

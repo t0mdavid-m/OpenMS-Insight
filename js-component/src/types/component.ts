@@ -270,6 +270,8 @@ export interface HeatmapComponentArgs extends BaseComponentArgs, MeasureArgs, Im
   colorColumns?: Record<string, string>
   /** Column whose values are layers shown or hidden from the toolbar ("Layers") */
   layerColumn?: string
+  /** Column holding a CSS color per point, drawn in place of the colorscale */
+  pointColorColumn?: string
   /** False: the colorbar below the plot cannot be edited */
   colorbarEditor?: boolean
   /** Identifier → column; the points of each identifier's selected value are ringed */
