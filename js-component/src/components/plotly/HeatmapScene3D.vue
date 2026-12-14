@@ -9,6 +9,7 @@
 import { defineComponent, type PropType } from 'vue'
 import type { Theme } from 'streamlit-component-lib'
 import type { ColorStops } from '@/utils/colorscale'
+import type { HeatmapBox } from '@/types/component'
 
 /** The 3D Plotly bundle, loaded once the first scene is drawn. Taken from the
  * package itself, so the 2D bundle stays the one the rest of the view uses. */
@@ -193,6 +194,11 @@ export default defineComponent({
     active: { type: Boolean, default: true },
     /** Tilt up from the 2D map when shown */
     animate: { type: Boolean, default: false },
+    /** Rectangles of the map (e.g. detected features), drawn on the floor of the scene */
+    boxes: { type: Array as PropType<HeatmapBox[]>, default: () => [] },
+    boxColor: { type: String, default: '#2ca02c' },
+    /** The selected box, by its id, drawn thicker; null when none is */
+    selectedBox: { type: Object as PropType<{ id: unknown } | null>, default: null },
   },
   emits: ['pick', 'rendered', 'moved', 'depth'],
   data() {
@@ -319,6 +325,50 @@ export default defineComponent({
           showlegend: false,
         })
       }
+      traces.push(...this.boxTraces)
+      return traces
+    },
+    /** The boxes as outlines on the floor (z = 0), the selected one thicker */
+    boxTraces(): Record<string, unknown>[] {
+      const outline = (boxes: HeatmapBox[]) => {
+        const x: (number | null)[] = []
+        const y: (number | null)[] = []
+        const z: (number | null)[] = []
+        for (const b of boxes) {
+          x.push(b.x0, b.x1, b.x1, b.x0, b.x0, null)
+          y.push(b.y0, b.y0, b.y1, b.y1, b.y0, null)
+          z.push(0, 0, 0, 0, 0, null)
+        }
+        return { x, y, z }
+      }
+      if (this.boxes.length === 0) return []
+      const line = (width: number) => ({ width, color: this.boxColor })
+      const traces: Record<string, unknown>[] = [
+        {
+          type: 'scatter3d',
+          mode: 'lines',
+          name: 'boxes',
+          ...outline(this.boxes),
+          line: line(3),
+          connectgaps: false,
+          hoverinfo: 'skip',
+          showlegend: false,
+        },
+      ]
+      const selected = this.selectedBox?.id
+      const picked = selected === undefined || selected === null ? [] : this.boxes.filter((b) => b.id === selected)
+      if (picked.length > 0) {
+        traces.push({
+          type: 'scatter3d',
+          mode: 'lines',
+          name: 'selected box',
+          ...outline(picked),
+          line: line(8),
+          connectgaps: false,
+          hoverinfo: 'skip',
+          showlegend: false,
+        })
+      }
       return traces
     },
     layout(): Record<string, unknown> {
@@ -355,6 +405,11 @@ export default defineComponent({
         this.layout,
         this.points.rows.length,
         this.highlight,
+        this.boxes.length,
+        this.boxes[0],
+        this.boxes[this.boxes.length - 1],
+        this.boxColor,
+        this.selectedBox?.id,
         this.cmin,
         this.cmax,
         this.colorStops,
