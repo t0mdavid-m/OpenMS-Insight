@@ -116,15 +116,13 @@ def _normalize_row_bars(
         fields = list(dict.fromkeys(fields))
         twice = seen.intersection(fields)
         if twice:
-            raise ValueError(
-                f"row_bars: {sorted(twice)} belong to more than one group"
-            )
+            raise ValueError(f"row_bars: {sorted(twice)} belong to more than one group")
         seen.update(fields)
         colors = entry.get("colors")
         if colors is None:
             by_field: dict[str, str] = {}
         elif isinstance(colors, str):
-            by_field = {f: colors for f in fields}
+            by_field = dict.fromkeys(fields, colors)
         elif isinstance(colors, dict):
             unknown = set(colors) - set(fields)
             if unknown:
