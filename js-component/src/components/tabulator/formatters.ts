@@ -65,6 +65,20 @@ export interface FixedFormatterParams extends BaseFormatterParams {
 }
 
 /**
+ * Parameters for the row bar formatter (Table `row_bars`).
+ */
+export interface RowBarFormatterParams extends BaseFormatterParams {
+  /** The columns of the group; bars are scaled to their largest value in the row */
+  fields?: string[]
+  /** Bar colour (CSS) */
+  color?: string
+  /** Draw the bar faint (e.g. a reference channel) */
+  faint?: boolean
+  /** Show the number beside the bar (default: true) */
+  values?: boolean
+}
+
+/**
  * Type for custom formatter functions.
  * Matches Tabulator's formatter signature.
  */
@@ -218,6 +232,76 @@ export function fixedFormatter(cell: CellComponent, params: FixedFormatterParams
   return num.toFixed(params?.precision ?? 4)
 }
 
+/** A finite number, or null for a missing or non-numeric value. */
+function finiteNumber(value: unknown): number | null {
+  if (value === null || value === undefined || value === '' || typeof value === 'boolean') {
+    return null
+  }
+  const num = Number(value)
+  return Number.isFinite(num) ? num : null
+}
+
+/** A short form of a quantity: 4 significant digits, exponential when large or small. */
+export function formatBarValue(num: number): string {
+  const abs = Math.abs(num)
+  if (abs !== 0 && (abs >= 1e5 || abs < 1e-3)) {
+    return num.toExponential(2)
+  }
+  return String(Number(num.toPrecision(4)))
+}
+
+/** Keep a colour from closing the style attribute it is written into. */
+function safeColor(color: string | undefined): string {
+  const cleaned = (color || '').replace(/["'<>;{}]/g, '').trim()
+  return cleaned || 'rgb(var(--v-theme-primary, 49, 87, 233))'
+}
+
+/** Height of the bar in percent of the largest value of its group in the row. */
+export function rowBarFraction(
+  data: Record<string, unknown>,
+  field: string,
+  fields: string[]
+): number {
+  const value = finiteNumber(data[field])
+  if (value === null || value <= 0) return 0
+  let max = 0
+  for (const name of fields.length ? fields : [field]) {
+    const other = finiteNumber(data[name])
+    if (other !== null && other > max) max = other
+  }
+  return max > 0 ? Math.min(1, value / max) : 0
+}
+
+/**
+ * Draw a value as a vertical bar scaled to the largest value of its group
+ * (`fields`) in the same row, with the number beside it unless
+ * `values` is false. The exact value is in the tooltip.
+ */
+export function rowBarFormatter(cell: CellComponent, params: RowBarFormatterParams): string {
+  const raw = cell.getValue()
+  const value = finiteNumber(raw)
+  const data = (cell.getRow().getData() || {}) as Record<string, unknown>
+  const field = cell.getField()
+  const fraction = rowBarFraction(data, field, params.fields || [])
+  const showValues = params.values !== false
+  const text = value === null ? '' : formatBarValue(value)
+  const tooltip = value === null ? 'No value' : String(value)
+  const color = safeColor(params.color)
+  const opacity = params.faint ? 0.35 : 1
+  const height = showValues ? 16 : 20
+  const width = showValues ? 8 : 12
+  const bar = `<span style="display:inline-block;position:relative;flex:none;width:${width}px;height:${height}px;` +
+    `border-radius:2px;background:rgba(127,127,127,0.15);vertical-align:middle;">` +
+    (fraction > 0
+      ? `<span style="position:absolute;left:0;right:0;bottom:0;height:${(fraction * 100).toFixed(1)}%;` +
+        `min-height:1px;border-radius:2px;background:${color};opacity:${opacity};"></span>`
+      : '') +
+    '</span>'
+  const label = showValues ? `<span>${text}</span>` : ''
+  return `<span class="insight-row-bar" title="${tooltip}" style="display:inline-flex;align-items:center;` +
+    `gap:6px;justify-content:${showValues ? 'flex-end' : 'center'};width:100%;">${label}${bar}</span>`
+}
+
 /**
  * Map of custom formatter names to their implementations.
  * Use this to resolve string formatter names from Python column definitions.
@@ -227,6 +311,7 @@ export const customFormatters: Record<string, CustomFormatterFunction> = {
   signed: signedFormatter,
   badge: badgeFormatter,
   fixed: fixedFormatter,
+  rowBar: rowBarFormatter as CustomFormatterFunction,
 }
 
 /**

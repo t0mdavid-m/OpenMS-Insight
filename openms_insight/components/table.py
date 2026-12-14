@@ -94,6 +94,65 @@ _VUE_OPTION_KEYS = (
     "multi_select",
 )
 
+
+def _normalize_row_bars(
+    row_bars: list[dict[str, Any]] | None,
+) -> list[dict[str, Any]]:
+    """Check ``row_bars`` and give every group a colour per column."""
+    groups: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for entry in row_bars or []:
+        if not isinstance(entry, dict):
+            raise ValueError(f"row_bars entries must be dicts, not {entry!r}")
+        fields = entry.get("fields")
+        if (
+            not isinstance(fields, (list, tuple))
+            or not fields
+            or not all(isinstance(f, str) and f for f in fields)
+        ):
+            raise ValueError(
+                f"row_bars: 'fields' must be a non-empty list of column names, not {fields!r}"
+            )
+        fields = list(dict.fromkeys(fields))
+        twice = seen.intersection(fields)
+        if twice:
+            raise ValueError(
+                f"row_bars: {sorted(twice)} belong to more than one group"
+            )
+        seen.update(fields)
+        colors = entry.get("colors")
+        if colors is None:
+            by_field: dict[str, str] = {}
+        elif isinstance(colors, str):
+            by_field = {f: colors for f in fields}
+        elif isinstance(colors, dict):
+            unknown = set(colors) - set(fields)
+            if unknown:
+                raise ValueError(
+                    f"row_bars: colours given for columns outside the group: {sorted(unknown)}"
+                )
+            by_field = {str(k): str(v) for k, v in colors.items()}
+        else:
+            raise ValueError(
+                f"row_bars: 'colors' must be a colour or a dict of colours, not {colors!r}"
+            )
+        faint = list(entry.get("faint") or [])
+        outside = set(faint) - set(fields)
+        if outside:
+            raise ValueError(
+                f"row_bars: faint columns outside the group: {sorted(outside)}"
+            )
+        group: dict[str, Any] = {"fields": fields}
+        if by_field:
+            group["colors"] = by_field
+        if faint:
+            group["faint"] = faint
+        if entry.get("values", True) is False:
+            group["values"] = False
+        groups.append(group)
+    return groups
+
+
 # Session state key for tracking last rendered selection per table component
 _LAST_SELECTION_KEY = "_svc_table_last_selection"
 # Session state key for tracking last sort/filter state per table component
@@ -189,6 +248,7 @@ class Table(BaseComponent):
         level: int | None = None,
         level_identifier: str = "table_level",
         export_info: dict[str, Any] | None = None,
+        row_bars: list[dict[str, Any]] | None = None,
         **kwargs,
     ):
         """
@@ -381,6 +441,27 @@ class Table(BaseComponent):
                 order. The download menu offers Excel (.xlsx) next to CSV when
                 ``xlsxwriter`` is installed and the table is paginated on the
                 server. Not part of the cache configuration.
+            row_bars: Groups of numeric columns, such as the abundance of
+                each sample or the intensity of each reporter channel, whose
+                cells are drawn as vertical bars. All bars of a group in one
+                row start from the same baseline and are scaled to the
+                largest value of the group in that row, so a row's values can
+                be compared at a glance. A value that is missing or not above
+                zero gets no bar. The exact value is in the cell's tooltip;
+                sorting, filters and downloads use the values as they are.
+                Each entry is a dict:
+                - fields: The columns of the group
+                - colors: Optional bar colour, one CSS colour for every
+                  column or a dict of colours by column (default: the
+                  theme's primary colour)
+                - faint: Optional columns drawn faint, e.g. a reference
+                  channel
+                - values: Show the number beside the bar (default True).
+                  False draws the bar alone, in a narrow column.
+                Example: [{'fields': ['ctrl_1', 'ctrl_2', 'drug_1'],
+                'colors': {'ctrl_1': '#1f77b4', 'ctrl_2': '#1f77b4',
+                'drug_1': '#d62728'}, 'values': False}]
+                Display-only, so not part of the cache configuration.
             **kwargs: Additional configuration options
         """
         self._column_definitions = column_definitions
@@ -408,6 +489,7 @@ class Table(BaseComponent):
         self._level = level
         self._level_identifier = str(level_identifier)
         self._export_info = dict(export_info or {})
+        self._row_bars = _normalize_row_bars(row_bars)
         self._reset_sort = bool(reset_sort)
         self._reset_sort_on = list(reset_sort_on or [])
         self._fill_height = bool(fill_height)
@@ -2124,6 +2206,8 @@ class Table(BaseComponent):
             args["columnMenu"] = False
         if not self._keyboard_navigation:
             args["keyboardNavigation"] = False
+        if self._row_bars:
+            args["rowBars"] = self._row_bars
         if not getattr(self, "_copy_row", True):
             args["copyRow"] = False
         if getattr(self, "_multi_select_shown", False) and self._multi_select:

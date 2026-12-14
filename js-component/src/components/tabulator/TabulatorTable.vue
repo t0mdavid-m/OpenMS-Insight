@@ -1272,6 +1272,21 @@ export default defineComponent({
             colDef.accessorDownload = (value: unknown) =>
               typeof value === 'number' && Number.isNaN(value) ? '' : value
           }
+          // A column of a row_bars group: a bar scaled to the group's largest value in the row
+          const barGroup = (this.args.rowBars || []).find((group) => group.fields.includes(col.field || ''))
+          if (barGroup) {
+            colDef.formatter = 'rowBar'
+            colDef.formatterParams = {
+              fields: barGroup.fields,
+              color: barGroup.colors?.[col.field || ''],
+              faint: (barGroup.faint || []).includes(col.field || ''),
+              values: barGroup.values !== false,
+            }
+            if (barGroup.values === false) {
+              if (colDef.width === undefined) colDef.width = 44
+              colDef.hozAlign = 'center'
+            }
+          }
           // Resolve custom formatter names to their implementations
           // Python sends formatter as a string (e.g., "scientific", "signed", "badge")
           // We replace it with the actual formatter function
