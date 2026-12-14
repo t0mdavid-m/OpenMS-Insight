@@ -174,9 +174,10 @@ def test_point_color_column_reaches_payload_and_args(
         assert set(data["paint"]) <= {"#ff3c3c", "rgb(60, 140, 255)"}
 
     assert plot._get_component_args()["pointColorColumn"] == "paint"
-    assert "pointColorColumn" not in _heatmap(
-        colored, temp_cache_dir, "paint"
-    )._get_component_args()
+    assert (
+        "pointColorColumn"
+        not in _heatmap(colored, temp_cache_dir, "paint")._get_component_args()
+    )
 
 
 def test_point_color_column_must_exist(mock_streamlit, temp_cache_dir, peaks):
