@@ -840,6 +840,11 @@ export default defineComponent({
       return (rows as HeatmapBox[]) || []
     },
 
+    /** Settings of set_boxes() as text: changes only when one of them does. */
+    boxesConfig(): string {
+      return JSON.stringify(this.args.boxes ?? null)
+    },
+
     /** Id of the box selected through ``boxes.selection``, from any component. */
     selectedBoxId(): unknown {
       const identifier = this.args.boxes?.selection
@@ -1074,6 +1079,11 @@ export default defineComponent({
     },
 
     selectedBoxId() {
+      if (this.isInitialized && this.plotInitialized) this.renderPlot()
+    },
+
+    // Dots, rectangles or both, colour or legend changed from Python
+    boxesConfig() {
       if (this.isInitialized && this.plotInitialized) this.renderPlot()
     },
 
