@@ -1716,6 +1716,8 @@ class Heatmap(BaseComponent):
         label: str | None = None,
         color: str = "#2ca02c",
         max_boxes: int = 5000,
+        centers: tuple[str, str] | None = None,
+        rectangles: bool = True,
     ) -> "Heatmap":
         """
         Draw rectangles over the points, e.g. the extent of LC-MS features.
@@ -1736,6 +1738,12 @@ class Heatmap(BaseComponent):
             label: Legend name of the boxes (default: no legend entry).
             color: Line colour of the boxes.
             max_boxes: Most boxes sent per render.
+            centers: Columns with a point of each box (e.g. a feature's
+                centroid), drawn as a dot in the box's colour. Clicking the dot
+                selects the box like a click inside it.
+            rectangles: Draw the rectangles. False with ``centers`` draws only
+                the dots; the rectangles still decide what a click selects and
+                which boxes are in the visible range.
 
         Returns:
             Self for method chaining
@@ -1745,6 +1753,8 @@ class Heatmap(BaseComponent):
             return self
         if selection is not None and id_column is None:
             raise ValueError("selection= needs id_column=")
+        if not rectangles and centers is None:
+            raise ValueError("rectangles=False needs centers=, or nothing is drawn")
         columns = {
             x_range[0]: "x0",
             x_range[1]: "x1",
@@ -1754,17 +1764,22 @@ class Heatmap(BaseComponent):
         if id_column is not None:
             columns[id_column] = "id"
         frame = boxes.lazy() if isinstance(boxes, pl.DataFrame) else boxes
-        frame = frame.select(
-            [pl.col(src).alias(dst) for src, dst in columns.items()]
-        ).collect()
+        selected = [pl.col(src).alias(dst) for src, dst in columns.items()]
+        coordinates = ["x0", "x1", "y0", "y1"]
+        if centers is not None:
+            selected += [pl.col(centers[0]).alias("cx"), pl.col(centers[1]).alias("cy")]
+            coordinates += ["cx", "cy"]
+        frame = frame.select(selected).collect()
         self._boxes = frame.with_columns(
-            pl.col(c).cast(pl.Float64) for c in ("x0", "x1", "y0", "y1")
+            pl.col(c).cast(pl.Float64) for c in coordinates
         )
         self._boxes_config = {
             "selection": selection,
             "label": label,
             "color": color,
             "maxBoxes": max_boxes,
+            "centers": centers is not None,
+            "rectangles": rectangles,
         }
         self._boxes_key = (
             f"{self._boxes.hash_rows().sum()}:{self._boxes.height}:{self._boxes_config}"
