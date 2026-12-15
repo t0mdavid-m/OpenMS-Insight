@@ -16,6 +16,18 @@ export type StructureData = {
   source?: string
   // Why the last upload for this entry was rejected
   upload_error?: string
+  // Structures the user can switch between (e.g. a predicted model and
+  // experimental entries); the view offers a selector when there are two or more
+  sources?: StructureSource[]
+  // id of the source shown
+  source_id?: string
+}
+
+export type StructureSource = {
+  id: string
+  label: string
+  // Second line in the selector (method, resolution, residues covered)
+  subtitle?: string
 }
 
 // One residue of the structure, read from its CA atom

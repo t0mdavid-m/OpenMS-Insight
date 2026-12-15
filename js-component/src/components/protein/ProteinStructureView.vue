@@ -5,6 +5,24 @@
 
   <v-sheet class="pa-4 rounded-lg sequence-controls" style="max-width: 97%" :theme="theme?.base ?? 'light'" border>
     <div class="d-flex flex-wrap align-center justify-end mb-2">
+      <v-select
+        v-if="sources.length > 1"
+        :model-value="structure?.source_id"
+        :items="sources"
+        item-title="label"
+        item-value="id"
+        label="Structure"
+        density="compact"
+        variant="outlined"
+        hide-details
+        :disabled="uploading"
+        class="structure-source mr-auto"
+        @update:model-value="chooseSource"
+      >
+        <template #item="{ props: itemProps, item }">
+          <v-list-item v-bind="itemProps" :subtitle="item.raw.subtitle"></v-list-item>
+        </template>
+      </v-select>
       <FullscreenButton />
       <div class="d-flex align-center">
         <v-checkbox
@@ -112,6 +130,7 @@ import {
   residuesByChain,
   type ChainMapping,
   type StructureData,
+  type StructureSource,
 } from './structure-mapping'
 
 // Colours of the sequence view: fragment markers (ION_COLORS), internal
@@ -192,6 +211,9 @@ export default defineComponent({
     structure(): StructureData | undefined {
       return (this.streamlitDataStore.allDataForDrawing.structure as StructureData | null) ?? undefined
     },
+    sources(): StructureSource[] {
+      return this.structure?.sources ?? []
+    },
     canUpload(): boolean {
       return this.entry !== undefined && !!this.structure?.accession
     },
@@ -207,7 +229,7 @@ export default defineComponent({
     structureKey(): string {
       const s = this.structure
       if (s?.status !== 'ok' || !s.data) return ''
-      return `${s.accession}|${s.label}|${s.url}|${s.data.length}`
+      return `${s.accession}|${s.source_id}|${s.label}|${s.url}|${s.data.length}`
     },
     dbSequence(): string {
       return (this.entry?.sequence ?? []).join('')
@@ -442,6 +464,10 @@ export default defineComponent({
         return
       }
       this.sendAction({ op: 'upload', name: file.name, data: await file.text() })
+    },
+    chooseSource(id: string | null): void {
+      if (!id || id === this.structure?.source_id) return
+      this.sendAction({ op: 'source', source: id })
     },
     removeUpload(): void {
       this.sendAction({ op: 'remove' })
@@ -699,6 +725,10 @@ export default defineComponent({
 </script>
 
 <style scoped>
+.structure-source {
+  min-width: 220px;
+  max-width: 420px;
+}
 .structure-container {
   position: relative;
   width: 100%;
