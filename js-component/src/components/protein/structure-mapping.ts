@@ -209,6 +209,26 @@ export function bestChainMapping(
   return best
 }
 
+// Every chain that is a copy of the protein: the best chain first, then each
+// other chain that maps as well (a homomer's subunits, symmetry copies of an
+// assembly). A chain counts when it has at least 90 % of the best chain's
+// identical residues and is itself at least 90 % identical where it maps.
+export function identicalCopies(
+  dbSeq: string,
+  chains: Map<string, StructureResidue[]>,
+  best: ChainMapping
+): ChainMapping[] {
+  const copies = [best]
+  chains.forEach((residues, chain) => {
+    if (chain === best.chain) return
+    const mapping = mapChain(dbSeq, chain, residues)
+    if (mapping.identical >= 0.9 * best.identical && mapping.identical >= 0.9 * mapping.mapped) {
+      copies.push(mapping)
+    }
+  })
+  return copies
+}
+
 export type FragmentSites = {
   nTerminal: Set<number>
   cTerminal: Set<number>

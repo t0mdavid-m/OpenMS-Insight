@@ -123,6 +123,7 @@ import type { FragmentSelection, MatchedSpectrum, SequenceData } from '@/types/p
 import { settingsIons, toleranceUnit } from './fragment-ions'
 import {
   bestChainMapping,
+  identicalCopies,
   fragmentSites,
   ionColor,
   ION_COLORS,
@@ -190,6 +191,9 @@ export default defineComponent({
       model: undefined as Model | undefined,
       viewerResizeObserver: undefined as ResizeObserver | undefined,
       mapping: undefined as ChainMapping | undefined,
+      // Every chain that is a copy of the protein, the mapped one first
+      copies: [] as ChainMapping[],
+      copyByChain: new Map<string, ChainMapping>(),
       loadedKey: '' as string,
     }
   },
@@ -435,7 +439,9 @@ export default defineComponent({
           return
         }
         this.mapping = markRaw(mapping)
-        this.mappingLabel = this.describeMapping(mapping, chains.size)
+        this.copies = markRaw(identicalCopies(this.dbSequence, chains, mapping))
+        this.copyByChain = markRaw(new Map(this.copies.map((c) => [c.chain, c])))
+        this.mappingLabel = this.describeMapping(mapping, chains.size, this.copies.length - 1)
         model.setHoverable({}, true, this.onHover, this.onUnhover)
         model.setClickable({}, true, this.onClick)
         this.loadedKey = key
@@ -479,16 +485,18 @@ export default defineComponent({
       this.uploading = true
       this.streamlitDataStore.sendEvent({ type: 'structure', ...action, accession })
     },
-    describeMapping(mapping: ChainMapping, chainCount: number): string {
+    describeMapping(mapping: ChainMapping, chainCount: number, copies = 0): string {
       const length = this.dbSequence.length
       const identity = mapping.mapped > 0 ? (100 * mapping.identical) / mapping.mapped : 0
-      const chain = chainCount > 1 ? `chain ${mapping.chain}, ` : ''
+      const more = copies > 0 ? ` and ${copies} identical ${copies === 1 ? 'copy' : 'copies'}` : ''
+      const chain = chainCount > 1 ? `chain ${mapping.chain}${more}, ` : ''
       return `${chain}${mapping.mapped} of ${length} residues mapped (${identity.toFixed(0)}% identical)`
     },
-    // Database position of a structure atom, -1 if it is not in the mapped chain
+    // Database position of a structure atom, -1 if it is not in the protein's
+    // chain or one of its copies
     positionOf(atom: { chain?: string; resi?: number }): number {
-      const mapping = this.mapping
-      if (mapping === undefined || atom.chain !== mapping.chain) return -1
+      const mapping = this.copyByChain.get(atom.chain ?? '')
+      if (mapping === undefined) return -1
       return mapping.dbOfResidue.get(atom.resi ?? NaN) ?? -1
     },
     residueColor(pos: number): string {
@@ -525,20 +533,24 @@ export default defineComponent({
         },
       })
       // Residues outside the sequence range (e.g. cleaved-off termini) are not shown
-      const hidden = this.residuesOf((pos) => pos < start || pos > end)
-      if (hidden.length > 0) viewer.setStyle({ chain: mapping.chain, resi: hidden }, {})
+      this.copies.forEach((copy) => {
+        const hidden = this.residuesOf((pos) => pos < start || pos > end, copy)
+        if (hidden.length > 0) viewer.setStyle({ chain: copy.chain, resi: hidden }, {})
+      })
       if (this.showModifications) {
         const textColor = this.theme?.textColor ?? '#000000'
         ;(this.entry?.modifications ?? []).forEach((mod) => {
           const residues = this.residuesOf((pos) => pos >= mod.start && pos <= mod.end)
           if (residues.length === 0) return
           // The sequence view's dotted pattern: the residues' cartoon in the pattern's
-          // background colour (residueColor), their atoms as its dots. An
-          // unlocalized mass shift covers its whole range, as in the sequence view.
-          viewer.addStyle(
-            { chain: mapping.chain, resi: residues },
-            { sphere: { color: MODIFICATION_DOT, radius: 0.3 } }
-          )
+          // background colour (residueColor), their atoms as its dots, on every
+          // copy. An unlocalized mass shift covers its whole range, as in the
+          // sequence view. The label is on the mapped chain only.
+          this.copies.forEach((copy) => {
+            const onCopy = this.residuesOf((pos) => pos >= mod.start && pos <= mod.end, copy)
+            if (onCopy.length === 0) return
+            viewer.addStyle({ chain: copy.chain, resi: onCopy }, { sphere: { color: MODIFICATION_DOT, radius: 0.3 } })
+          })
           const shift = `${mod.mass_diff >= 0 ? '+' : ''}${mod.mass_diff.toFixed(2)} Da`
           // The range of an unlocalized shift is in the hover text
           viewer.addLabel(`${mod.labels ? `${this.shortLabel(mod.labels)} ` : ''}${shift}`, {
@@ -556,7 +568,7 @@ export default defineComponent({
         if (r !== undefined && r >= 0) {
           const residue = mapping.residues[r]
           const selection = { chain: mapping.chain, resi: residue.resi }
-          viewer.addStyle(selection, { stick: { color: SELECTED, radius: 0.3 } })
+          this.onCopies(selected, (sel) => viewer.addStyle(sel, { stick: { color: SELECTED, radius: 0.3 } }))
           viewer.addLabel(`${this.dbSequence[selected]}${selected + 1}`, {
             fontSize: 13,
             fontColor: '#000000',
@@ -571,7 +583,7 @@ export default defineComponent({
           const r = mapping.dbToResidue[pos]
           if (r === undefined || r < 0) return
           const selection = { chain: mapping.chain, resi: mapping.residues[r].resi }
-          viewer.addStyle(selection, { stick: { color: this.fragmentColor, radius: 0.25 } })
+          this.onCopies(pos, (sel) => viewer.addStyle(sel, { stick: { color: this.fragmentColor, radius: 0.25 } }))
           const side = f.kind === 'I' ? (pos === f.start ? ' (start)' : ' (end)') : ''
           viewer.addLabel(`${f.name} · ${this.dbSequence[pos]}${pos + 1}${side}`, {
             fontSize: 12,
@@ -592,9 +604,17 @@ export default defineComponent({
       if (all.length <= 1) return all[0] ?? ''
       return `${all[0]} (+${all.length - 1} more)`
     },
-    // Structure residue numbers of the mapped chain whose database position passes `test`
-    residuesOf(test: (pos: number) => boolean): number[] {
-      const mapping = this.mapping
+    // The residue at a database position on every copy of the protein
+    onCopies(pos: number, apply: (selection: { chain: string; resi: number }) => void): void {
+      this.copies.forEach((copy) => {
+        const r = copy.dbToResidue[pos]
+        if (r !== undefined && r >= 0) apply({ chain: copy.chain, resi: copy.residues[r].resi })
+      })
+    },
+    // Structure residue numbers of a chain (the mapped one by default) whose
+    // database position passes `test`
+    residuesOf(test: (pos: number) => boolean, chain?: ChainMapping): number[] {
+      const mapping = chain ?? this.mapping
       if (mapping === undefined) return []
       const out: number[] = []
       mapping.dbToResidue.forEach((r, pos) => {
@@ -657,7 +677,12 @@ export default defineComponent({
       if (this.viewer === undefined) return
       const [start, end] = this.sequenceRange
       const shown = this.residuesOf((pos) => pos >= start && pos <= end)
-      this.viewer.zoomTo(this.mapping ? { chain: this.mapping.chain, ...(shown.length > 0 ? { resi: shown } : {}) } : {})
+      if (this.copies.length > 1) {
+        // A homomer: fit every copy of the protein
+        this.viewer.zoomTo({ chain: this.copies.map((c) => c.chain) })
+      } else {
+        this.viewer.zoomTo(this.mapping ? { chain: this.mapping.chain, ...(shown.length > 0 ? { resi: shown } : {}) } : {})
+      }
       // zoomTo fits the bounding sphere, which leaves a wide margin
       this.viewer.zoom(1.4)
       this.viewer.render()
@@ -668,13 +693,17 @@ export default defineComponent({
       const structure = this.structure
       if (mapping === undefined || structure?.data === undefined) return undefined
       const [start, end] = this.sequenceRange
-      const colors = new Map<string, number[]>()
-      mapping.dbToResidue.forEach((r, pos) => {
-        if (r < 0 || pos < start || pos > end) return
-        const color = this.baseColor(pos)
-        if (!colors.has(color)) colors.set(color, [])
-        colors.get(color)!.push(mapping.residues[r].resi)
-      })
+      const colorsOf = (chain: ChainMapping) => {
+        const colors = new Map<string, number[]>()
+        chain.dbToResidue.forEach((r, pos) => {
+          if (r < 0 || pos < start || pos > end) return
+          const color = this.baseColor(pos)
+          if (!colors.has(color)) colors.set(color, [])
+          colors.get(color)!.push(chain.residues[r].resi)
+        })
+        return colors
+      }
+      const colors = colorsOf(mapping)
       const modifications = this.showModifications
         ? (this.entry?.modifications ?? []).map((mod) => ({
             residues: this.residuesOf((pos) => pos >= mod.start && pos <= mod.end),
@@ -697,6 +726,14 @@ export default defineComponent({
         chain: mapping.chain,
         colors,
         hidden: this.residuesOf((pos) => pos < start || pos > end),
+        copies: this.copies.slice(1).map((copy) => ({
+          chain: copy.chain,
+          colors: colorsOf(copy),
+          hidden: this.residuesOf((pos) => pos < start || pos > end, copy),
+          modifications: this.showModifications
+            ? (this.entry?.modifications ?? []).map((mod) => this.residuesOf((pos) => pos >= mod.start && pos <= mod.end, copy))
+            : [],
+        })),
         otherChains: OTHER_CHAIN,
         modifications,
         modificationColor: MODIFICATION_DOT,

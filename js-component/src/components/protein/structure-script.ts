@@ -11,6 +11,14 @@ export type ScriptModification = {
   label: string
 }
 
+export type ScriptCopy = {
+  chain: string
+  colors: Map<string, number[]>
+  hidden: number[]
+  /** Residues of each modification, in the order of ScriptInput.modifications. */
+  modifications: number[][]
+}
+
 export type ScriptInput = {
   /** Object name in the viewer, e.g. the accession. */
   name: string
@@ -23,6 +31,12 @@ export type ScriptInput = {
   colors: Map<string, number[]>
   /** Residues of the mapped chain not drawn (outside the sequence range). */
   hidden: number[]
+  /**
+   * Other chains that are copies of the protein (a homomer's subunits), coloured
+   * like the mapped chain; residue numbers are each copy's own. Labels stay on
+   * the mapped chain.
+   */
+  copies?: ScriptCopy[]
   /** Colour of every other chain. */
   otherChains: string
   modifications: ScriptModification[]
@@ -86,6 +100,17 @@ function pyString(text: string): string {
   return JSON.stringify(text)
 }
 
+/** The mapped chain, then its copies: what each one colours. */
+function scriptChains(input: ScriptInput): ScriptCopy[] {
+  const mapped: ScriptCopy = {
+    chain: input.chain,
+    colors: input.colors,
+    hidden: input.hidden,
+    modifications: input.modifications.map((m) => m.residues),
+  }
+  return [mapped, ...(input.copies ?? [])]
+}
+
 /** ChimeraX Python script: writes the structure to a temporary file, opens it and colours it. */
 export function chimeraxScript(input: ScriptInput): string {
   const chain = input.chain
@@ -95,15 +120,19 @@ export function chimeraxScript(input: ScriptInput): string {
     `hide ${model} atoms`,
     `color ${model} ${input.otherChains} target ac`,
   ]
-  input.colors.forEach((residues, color) => {
-    if (residues.length > 0) commands.push(`color ${chimeraxSpec(chain, residues)} ${color} target c`)
-  })
-  if (input.hidden.length > 0) commands.push(`cartoon hide ${chimeraxSpec(chain, input.hidden)}`)
-  input.modifications.forEach((m) => {
-    if (m.residues.length === 0) return
-    const spec = chimeraxSpec(chain, m.residues)
-    commands.push(`show ${spec} atoms`, `style ${spec} sphere`, `color ${spec} ${input.modificationColor} target a`)
-    commands.push(`label ${chimeraxSpec(chain, [m.residues[0]])} residues text ${pyString(m.label)}`)
+  scriptChains(input).forEach((c, index) => {
+    c.colors.forEach((residues, color) => {
+      if (residues.length > 0) commands.push(`color ${chimeraxSpec(c.chain, residues)} ${color} target c`)
+    })
+    if (c.hidden.length > 0) commands.push(`cartoon hide ${chimeraxSpec(c.chain, c.hidden)}`)
+    c.modifications.forEach((residues, m) => {
+      if (residues.length === 0) return
+      const spec = chimeraxSpec(c.chain, residues)
+      commands.push(`show ${spec} atoms`, `style ${spec} sphere`, `color ${spec} ${input.modificationColor} target a`)
+      if (index === 0) {
+        commands.push(`label ${chimeraxSpec(c.chain, [residues[0]])} residues text ${pyString(input.modifications[m].label)}`)
+      }
+    })
   })
   commands.push(`view ${model}${chain ? `/${chain}` : ''}`)
   return [
@@ -147,20 +176,28 @@ export function pymolScript(input: ScriptInput): string {
     `set_color oi_other, ${hexToPymol(input.otherChains)}`,
     `color oi_other, ${name}`,
   ]
-  let index = 0
-  input.colors.forEach((residues, color) => {
-    if (residues.length === 0) return
-    const colorName = `oi_c${index++}`
-    lines.push(`set_color ${colorName}, ${hexToPymol(color)}`)
-    lines.push(`color ${colorName}, ${pymolSelection(name, chain, residues)}`)
-  })
-  if (input.hidden.length > 0) lines.push(`hide cartoon, ${pymolSelection(name, chain, input.hidden)}`)
+  const colorNames = new Map<string, string>()
   if (input.modifications.length > 0) lines.push(`set_color oi_mod, ${hexToPymol(input.modificationColor)}`)
-  input.modifications.forEach((m) => {
-    if (m.residues.length === 0) return
-    const sel = pymolSelection(name, chain, m.residues)
-    lines.push(`show spheres, ${sel}`, `color oi_mod, (${sel}) and not name CA`)
-    lines.push(`label ${pymolSelection(name, chain, [m.residues[0]])} and name CA, ${pyString(m.label)}`)
+  scriptChains(input).forEach((c, index) => {
+    c.colors.forEach((residues, color) => {
+      if (residues.length === 0) return
+      let colorName = colorNames.get(color)
+      if (colorName === undefined) {
+        colorName = `oi_c${colorNames.size}`
+        colorNames.set(color, colorName)
+        lines.push(`set_color ${colorName}, ${hexToPymol(color)}`)
+      }
+      lines.push(`color ${colorName}, ${pymolSelection(name, c.chain, residues)}`)
+    })
+    if (c.hidden.length > 0) lines.push(`hide cartoon, ${pymolSelection(name, c.chain, c.hidden)}`)
+    c.modifications.forEach((residues, m) => {
+      if (residues.length === 0) return
+      const sel = pymolSelection(name, c.chain, residues)
+      lines.push(`show spheres, ${sel}`, `color oi_mod, (${sel}) and not name CA`)
+      if (index === 0) {
+        lines.push(`label ${pymolSelection(name, c.chain, [residues[0]])} and name CA, ${pyString(input.modifications[m].label)}`)
+      }
+    })
   })
   lines.push(`orient ${name} and chain ${chain ? chain : '""'}`, '')
   return lines.join('\n')
