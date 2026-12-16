@@ -32,6 +32,20 @@
         </v-btn>
       </div>
 
+      <div v-if="groups.length > 1" class="tabs" role="tablist">
+        <button
+          v-for="g in groups"
+          :key="g"
+          role="tab"
+          :data-tab="g"
+          :aria-selected="g === activeGroup"
+          :class="{ on: g === activeGroup }"
+          @click="tab = g"
+        >
+          {{ g }} <span class="n">{{ countOf(g) }}</span>
+        </button>
+      </div>
+
       <div class="scroll">
       <table>
         <thead>
@@ -49,7 +63,8 @@
         </thead>
         <tbody>
           <template v-for="(r, i) in rows" :key="i">
-            <tr v-if="i === 0 || r.group !== rows[i - 1].group" class="grp">
+            <template v-if="groups.length <= 1 || r.group === activeGroup">
+            <tr v-if="groups.length <= 1 && r.group && (i === 0 || r.group !== rows[i - 1].group)" class="grp">
               <td :colspan="narrow ? 5 : 7">{{ r.group }}</td>
             </tr>
             <tr :class="[rowClass(r, i), narrow ? 'top' : '']">
@@ -230,6 +245,7 @@
                 </template>
               </td>
             </tr>
+            </template>
           </template>
         </tbody>
       </table>
@@ -289,6 +305,7 @@ export default defineComponent({
       // Picked here before Python answers
       picks: {} as Record<number, number>,
       selected: null as [number, string] | null,
+      tab: null as string | null,
       signature: '',
       resizeObserver: undefined as ResizeObserver | undefined,
     }
@@ -308,6 +325,17 @@ export default defineComponent({
     },
     rows(): OligomerRow[] {
       return this.data?.rows ?? []
+    },
+    // The groups of rows (isolated ion, larger complexes), each a tab when there is more than one
+    groups(): string[] {
+      const seen: string[] = []
+      for (const r of this.rows) if (r.group && !seen.includes(r.group)) seen.push(r.group)
+      return seen
+    },
+    activeGroup(): string | null {
+      if (this.tab && this.groups.includes(this.tab)) return this.tab
+      const picked = this.selected ? this.rows[this.selected[0]]?.group : undefined
+      return picked ?? this.groups[0] ?? null
     },
     win(): { low: number | null; high: number | null; peak: number | null } {
       const w = this.data?.window ?? {}
@@ -336,6 +364,7 @@ export default defineComponent({
         const signature = JSON.stringify([next?.headline, next?.window, (next?.rows ?? []).length])
         if (signature !== this.signature) {
           this.signature = signature
+          this.tab = null
           this.openMenu = null
           this.allChips = {}
         }
@@ -414,6 +443,9 @@ export default defineComponent({
       if (r.in_window !== false || this.win.low == null || this.win.high == null) return null
       return windowGap(r, this.win.low, this.win.high)
     },
+    countOf(group: string): number {
+      return this.rows.filter((r) => r.group === group).length
+    },
     outside(mz: number): boolean {
       return mz < (this.win.low ?? 0) - 1.5 || mz > (this.win.high ?? 0) + 1.5
     },
@@ -488,6 +520,33 @@ tr.sel td {
 }
 tr.sel td:first-child {
   box-shadow: inset 3px 0 var(--own);
+}
+.tabs {
+  display: flex;
+  gap: 2px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 4px;
+}
+.tabs button {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  padding: 6px 10px 5px;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  cursor: pointer;
+}
+.tabs button.on {
+  color: var(--primary);
+  border-bottom-color: var(--primary);
+}
+.tabs .n {
+  font-size: 10px;
+  margin-left: 3px;
+  padding: 0 5px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--text) 8%, transparent);
 }
 tr.grp td {
   font-size: 10.5px;

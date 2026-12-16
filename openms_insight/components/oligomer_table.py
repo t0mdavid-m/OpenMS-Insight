@@ -121,8 +121,8 @@ class OligomerTable(BaseComponent):
                 'peak'}: the isolation window and the full-scan peak in it, in
                 m/z), ``has_ms1`` (False: the charge-state column says so),
                 ``selected`` ([row, chip id] of the structure shown) and
-                ``rows``, each a dict with ``group`` (rows of one group follow
-                a label row), ``copies`` ([[subunit, copies, colour], ...]),
+                ``rows``, each a dict with ``group`` (with more than one group, each
+                is a tab of its own), ``copies`` ([[subunit, copies, colour], ...]),
                 ``charge``, ``chance``, ``inside`` (False: drawn faded),
                 ``in_window`` (False: the row also says how far it is from
                 the window at best, bare or with any adduct), ``mz`` (of the
