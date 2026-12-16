@@ -51,7 +51,7 @@ import {
   type WindowOverlay,
 } from '@/utils/mzWindow'
 import { copyText, fillUsi, usiTool } from '@/utils/usi'
-import { markerOverlay, markerTools, matchMarkers, sortedByX, type MarkerOverlay } from '@/utils/xMarkers'
+import { markerOverlay, markerTools, matchMarkers, sortedByX, type MarkerMatch, type MarkerOverlay } from '@/utils/xMarkers'
 import PlotToolbar from './PlotToolbar.vue'
 
 // Default styling configuration (matches PlotlyLineplot for visual consistency)
@@ -593,14 +593,20 @@ export default defineComponent({
      * x_marker_tolerance a marker takes the tallest peak of the top spectrum
      * within it, and its label sits above that peak.
      */
-    markerLayer(): MarkerOverlay {
+    /** The x markers with their colour and matched peak of the top spectrum. */
+    markerMatches(): MarkerMatch[] {
       const markers = this.args.xMarkers
-      const top = this.topData
-      if (!this.markersShown || !markers || markers.length === 0) return { shapes: [], annotations: [] }
-      const x = top?.x ?? []
-      const y = top?.y ?? []
+      if (!this.markersShown || !markers || markers.length === 0) return []
+      const x = this.topData?.x ?? []
       const tolerance = this.args.xMarkerTolerance
-      const matches = matchMarkers(markers, x, y, tolerance ? sortedByX(x) : [], tolerance)
+      return matchMarkers(markers, x, this.topData?.y ?? [], tolerance ? sortedByX(x) : [], tolerance)
+    },
+    markerLayer(): MarkerOverlay {
+      const matches = this.markerMatches()
+      if (matches.length === 0) return { shapes: [], annotations: [] }
+      const x = this.topData?.x ?? []
+      const y = this.topData?.y ?? []
+      const tolerance = this.args.xMarkerTolerance
       const element = document.getElementById(this.id) as unknown as { _fullLayout?: { _size?: { w: number; h: number } } } | null
       const size = element?._fullLayout?._size
       return markerOverlay({
@@ -623,6 +629,8 @@ export default defineComponent({
       const heightPx = (size?.h ?? this.plotHeight - (this.args.title ? 50 : 20) - 50) / 2
       const own = new Set(this.args.peakLabels ? this.labels.labels.map((label) => label.x) : [])
       const color = this.theme?.textColor || '#262730'
+      // Top-spectrum peaks of an x marker keep the marker's label
+      const markerPeaks = new Set(this.markerMatches().map((m) => m.index))
       const side = (data: SideData | undefined, below: boolean): Partial<Plotly.Annotations>[] => {
         if (!data) return []
         const placed = this.topPeaks.annotations({
@@ -633,7 +641,7 @@ export default defineComponent({
           widthPx,
           heightPx,
           textWidth: (text, fontSize) => canvasTextWidth(text, fontSize),
-          skip: (i) => !!data.annotations?.[i] || own.has(data.x[i]),
+          skip: (i) => !!data.annotations?.[i] || own.has(data.x[i]) || (!below && markerPeaks.has(i)),
           color,
         })
         return below ? mirrorBelow(placed) : placed
