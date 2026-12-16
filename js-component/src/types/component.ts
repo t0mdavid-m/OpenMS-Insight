@@ -288,6 +288,8 @@ export interface HeatmapComponentArgs extends BaseComponentArgs, MeasureArgs, Im
     centers?: boolean
     /** false: only the dots are drawn */
     rectangles?: boolean
+    /** Each box carries a text, shown on hover over its dot */
+    text?: boolean
   }
 }
 
@@ -301,6 +303,8 @@ export interface HeatmapBox {
   /** Point of the box drawn as a dot, with boxes.centers */
   cx?: number
   cy?: number
+  /** Hover text of the dot, with boxes.text */
+  text?: string | null
 }
 
 /**
