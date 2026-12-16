@@ -76,8 +76,9 @@ export function compositionText(copies: [string, number, string][]): string {
   return copies.map((c) => `${c[1]} ${c[0]}`).join(' + ')
 }
 
-/** Above this many subunits a composition is drawn as a ring of dots. */
-export const RING_FROM = 4
+/** Above this many subunits a composition is drawn as a shape of dots: a
+ * pair, a triangle, a square, then a ring. */
+export const RING_FROM = 1
 
 /** The subunits of a composition as dots on a ring in a square of `size`
  * pixels, coloured by protein, starting at the top and going clockwise. */
@@ -89,9 +90,12 @@ export function ringUnits(
   const n = colors.length
   const centre = size / 2
   const r = Math.max(1.2, Math.min(3.5, (Math.PI * (centre - 4)) / n - 0.4))
-  const ring = centre - r - 1
+  // a few subunits sit close together: a pair, a triangle, a square
+  const ring = n === 1 ? 0 : Math.min(centre - r - 1, (r * 1.15) / Math.sin(Math.PI / n))
+  // a pair lies flat and four make a square; otherwise the first one is at the top
+  const start = -Math.PI / 2 + ({ 2: Math.PI / 2, 4: Math.PI / 4 }[n] ?? 0)
   return colors.map((color, i) => {
-    const a = (2 * Math.PI * i) / n - Math.PI / 2
+    const a = (2 * Math.PI * i) / n + start
     return { x: +(centre + ring * Math.cos(a)).toFixed(2), y: +(centre + ring * Math.sin(a)).toFixed(2), r, color }
   })
 }

@@ -632,6 +632,8 @@ export interface DeconvolvedSpectrumComponentArgs extends BaseComponentArgs, Mea
   peakGroupLegend?: { label: string; color: string }[] | null
   /** Selection identifier a click on a peak group sets to the group's id */
   peakGroupIdentifier?: string | null
+  /** Colour of the selected group in place of its own; the others are then not dimmed */
+  peakGroupSelectedColor?: string | null
   /** Identifier a ProteinSequenceView writes its matched fragment ions to */
   fragmentMatchesIdentifier?: string | null
   /** Data column whose value tells this spectrum apart (FragmentMatches.spectrum) */

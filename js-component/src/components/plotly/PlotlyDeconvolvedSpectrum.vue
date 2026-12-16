@@ -608,8 +608,8 @@ export default defineComponent({
               y: buckets[`group${matched.index}_y`],
               mode: 'lines',
               type: 'scatter',
-              line: { color: matched.group.color, width: matched === this.selectedPeakGroup ? 4 : 2.5 },
-              opacity: this.selectedPeakGroup && matched !== this.selectedPeakGroup ? 0.4 : 1,
+              line: { color: this.peakGroupColor(matched), width: matched === this.selectedPeakGroup ? 4 : 2.5 },
+              opacity: this.peakGroupOpacity(matched),
               hoverinfo: 'none',
             }) as Plotly.Data,
         )
@@ -639,7 +639,7 @@ export default defineComponent({
       const inView = (peak: number) => mzs[peak] > x0 && mzs[peak] < x1
       const tallest = (peaks: number[]) => peaks.reduce((a, b) => (intensities[b] > intensities[a] ? b : a))
       const selected = this.selectedPeakGroup
-      const dim = (matched: MatchedPeakGroup) => (selected && matched !== selected ? 0.4 : 1)
+      const dim = (matched: MatchedPeakGroup) => this.peakGroupOpacity(matched)
       type Head = { x: number; y: number; matched: MatchedPeakGroup; peak: number; text: string }
       const heads: Head[] = []
       const charges: { x: number; y: number; text: string; color: string; opacity: number }[] = []
@@ -668,7 +668,7 @@ export default defineComponent({
             x: mzs[peak],
             y: intensities[peak],
             text: `${z}+`,
-            color: matched.group.color,
+            color: this.peakGroupColor(matched),
             opacity: dim(matched),
           })
         })
@@ -709,10 +709,10 @@ export default defineComponent({
           showarrow: false,
           bgcolor: background,
           borderpad: 1,
-          bordercolor: head.matched === selected ? head.matched.group.color : undefined,
+          bordercolor: head.matched === selected ? this.peakGroupColor(head.matched) : undefined,
           borderwidth: head.matched === selected ? 1.5 : 0,
           opacity: dim(head.matched),
-          font: { size: 12, color: head.matched.group.color },
+          font: { size: 12, color: this.peakGroupColor(head.matched) },
           captureevents: !!this.args.peakGroupIdentifier,
           name: `peakgroup:${head.matched.index}`,
         })),
@@ -741,7 +741,7 @@ export default defineComponent({
           y0: head.y + 2 * yPerPixel,
           y1: head.bottom * yPerPixel,
           opacity: dim(head.matched),
-          line: { color: head.matched.group.color, width: 1, dash: 'dot' as const },
+          line: { color: this.peakGroupColor(head.matched), width: 1, dash: 'dot' as const },
         }))
       // The picture sits on the label
       const images: Partial<Plotly.Image>[] = keptHeads
@@ -1479,6 +1479,17 @@ export default defineComponent({
     this.requestGraph()
   },
   methods: {
+    /** A peak group's colour: the selected colour while it is selected, else its own */
+    peakGroupColor(matched: MatchedPeakGroup): string {
+      const selectedColor = this.args.peakGroupSelectedColor
+      return selectedColor && matched === this.selectedPeakGroup ? selectedColor : matched.group.color
+    },
+    /** Other groups are dimmed while one is selected, unless the selected one has a colour of its own */
+    peakGroupOpacity(matched: MatchedPeakGroup): number {
+      const selected = this.selectedPeakGroup
+      if (!selected || matched === selected || this.args.peakGroupSelectedColor) return 1
+      return 0.4
+    },
     /** Show a zoom set from outside; false if none came. */
     applyIncomingZoom(): boolean {
       const incoming = this.zoom.incoming()

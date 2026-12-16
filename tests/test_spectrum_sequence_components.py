@@ -575,6 +575,14 @@ class TestDeconvolvedSpectrum:
         assert args["peakGroups"][0]["anchorMz"] == 1100.5
         assert args["peakGroups"][0]["id"] == "dimer"
         assert args["peakGroups"][1]["id"] == "('not', 'plain')"
+        assert "peakGroupSelectedColor" not in args
+
+        spectrum.set_peak_groups(
+            [{"mzs": [1000.0], "id": "dimer"}],
+            identifier="complex",
+            selected_color="#ff7501",
+        )
+        assert spectrum._get_component_args()["peakGroupSelectedColor"] == "#ff7501"
 
         with pytest.raises(ValueError, match="one charge per m/z"):
             spectrum.set_peak_groups([{"mzs": [1.0, 2.0], "charges": [1]}])
@@ -582,6 +590,7 @@ class TestDeconvolvedSpectrum:
         args = spectrum._get_component_args()
         assert "peakGroups" not in args and "peakGroupLegend" not in args
         assert "peakGroupIdentifier" not in args
+        assert "peakGroupSelectedColor" not in args
 
     def test_deconvolved_view_needs_no_peaks(self, mock_streamlit, temp_cache_dir):
         data = pl.LazyFrame(

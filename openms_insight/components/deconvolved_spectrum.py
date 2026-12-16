@@ -234,6 +234,7 @@ class DeconvolvedSpectrum(BaseComponent):
         self._peak_groups: list[dict[str, Any]] | None = None
         self._peak_group_legend: list[dict[str, str]] | None = None
         self._peak_group_identifier: str | None = None
+        self._peak_group_selected_color: str | None = None
 
         # Render-time options, kept out of the cache config (see core/measure.py)
         self._measure = validate_measure(measure)
@@ -319,6 +320,7 @@ class DeconvolvedSpectrum(BaseComponent):
         self._peak_groups = None
         self._peak_group_legend = None
         self._peak_group_identifier = None
+        self._peak_group_selected_color = None
 
     def _data_columns(self) -> list[str]:
         """Columns this view draws from (filter columns are added separately)."""
@@ -522,6 +524,7 @@ class DeconvolvedSpectrum(BaseComponent):
         groups: list[dict[str, Any]] | None,
         legend: list[tuple[str, str]] | None = None,
         identifier: str | None = None,
+        selected_color: str | None = None,
     ) -> "DeconvolvedSpectrum":
         """
         Colour and label groups of raw peaks in the m/z views for the next render.
@@ -559,6 +562,10 @@ class DeconvolvedSpectrum(BaseComponent):
                 saying what the colours mean.
             identifier: Selection identifier a click on a group sets to its
                 ``id``. The group whose ``id`` it holds is shown selected.
+            selected_color: Colour of the selected group's peaks and label in
+                place of its own. With it, the other groups keep their colour
+                instead of being dimmed, so every group stays highlighted and
+                the selected one stands out by its colour.
 
         Returns:
             Self for method chaining.
@@ -595,6 +602,9 @@ class DeconvolvedSpectrum(BaseComponent):
             else None
         )
         self._peak_group_identifier = identifier if cleaned else None
+        self._peak_group_selected_color = (
+            str(selected_color) if selected_color and cleaned else None
+        )
         return self
 
     def set_fragment_matches_identifier(
@@ -641,6 +651,8 @@ class DeconvolvedSpectrum(BaseComponent):
                 args["peakGroupLegend"] = self._peak_group_legend
             if self._peak_group_identifier:
                 args["peakGroupIdentifier"] = self._peak_group_identifier
+            if self._peak_group_selected_color:
+                args["peakGroupSelectedColor"] = self._peak_group_selected_color
         if self._fragment_matches_identifier:
             args["fragmentMatchesIdentifier"] = self._fragment_matches_identifier
             # The spectrum is told apart by its first filter column, which is
