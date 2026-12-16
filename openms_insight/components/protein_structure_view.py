@@ -33,7 +33,9 @@ class ProteinStructureView(ProteinSequenceView):
     where it comes from (a database download, an upload) is up to the app.
     With a handler set by ``on_structure_action()``, the view has buttons to
     upload a structure file for the entry and to remove an uploaded one; the
-    app stores them.
+    app stores them. A structure that lists ``sources`` (e.g. a predicted
+    model and experimental entries of the protein) gets a selector to switch
+    between them; the handler is told which one was picked.
 
     Example:
         view = ProteinStructureView(
@@ -163,8 +165,11 @@ class ProteinStructureView(ProteinSequenceView):
                 text), or 'missing' / 'unavailable' with a ``message`` shown in
                 its place. Optional: ``accession`` (names the PNG download),
                 ``label`` (source line below the viewer), ``url`` (links the
-                label), ``source`` ('upload' shows the remove button) and
-                ``upload_error`` (why the last upload was rejected).
+                label), ``source`` ('upload' shows the remove button),
+                ``upload_error`` (why the last upload was rejected),
+                ``sources`` (structures to switch between: a list of
+                {'id', 'label', 'subtitle'?}, shown as a selector when it has
+                two or more) and ``source_id`` (the id of the one shown).
 
         Returns:
             Self for method chaining.
@@ -179,6 +184,11 @@ class ProteinStructureView(ProteinSequenceView):
                 raise ValueError(
                     "a structure with status 'ok' needs format 'pdb' or 'cif'"
                 )
+            sources = structure.get("sources")
+            if sources is not None and not all(
+                isinstance(s, dict) and s.get("id") and s.get("label") for s in sources
+            ):
+                raise ValueError("every structure source needs an 'id' and a 'label'")
         self._structure = structure
         return self
 
@@ -186,13 +196,16 @@ class ProteinStructureView(ProteinSequenceView):
         self, handler: Callable[[dict[str, Any]], Any] | None
     ) -> "ProteinStructureView":
         """
-        Let the user upload a structure file for the entry, or remove an
-        uploaded one, from the view.
+        Let the user upload a structure file for the entry, remove an
+        uploaded one, or switch between the structure's ``sources``, from
+        the view.
 
         Args:
             handler: Called once per action with {'op': 'upload', 'accession',
-                'name', 'data'} (the file's text) or {'op': 'remove',
-                'accession'}; ``accession`` is the shown structure's. Returns
+                'name', 'data'} (the file's text), {'op': 'remove',
+                'accession'} or {'op': 'source', 'accession', 'source'} (the
+                id of the picked source); ``accession`` is the shown
+                structure's. Returns
                 True if the page should rerun to show the result (e.g. the
                 stored file, or an ``upload_error`` for ``set_structure``).
                 None: no upload or remove buttons.
@@ -207,7 +220,9 @@ class ProteinStructureView(ProteinSequenceView):
         if self._structure_handler is None or event.get("type") != "structure":
             return False
         action = {
-            k: event[k] for k in ("op", "accession", "name", "data") if k in event
+            k: event[k]
+            for k in ("op", "accession", "name", "data", "source")
+            if k in event
         }
         return bool(self._structure_handler(action))
 

@@ -16,6 +16,18 @@ export type StructureData = {
   source?: string
   // Why the last upload for this entry was rejected
   upload_error?: string
+  // Structures the user can switch between (e.g. a predicted model and
+  // experimental entries); the view offers a selector when there are two or more
+  sources?: StructureSource[]
+  // id of the source shown
+  source_id?: string
+}
+
+export type StructureSource = {
+  id: string
+  label: string
+  // Second line in the selector (method, resolution, residues covered)
+  subtitle?: string
 }
 
 // One residue of the structure, read from its CA atom
@@ -195,6 +207,26 @@ export function bestChainMapping(
     }
   })
   return best
+}
+
+// Every chain that is a copy of the protein: the best chain first, then each
+// other chain that maps as well (a homomer's subunits, symmetry copies of an
+// assembly). A chain counts when it has at least 90 % of the best chain's
+// identical residues and is itself at least 90 % identical where it maps.
+export function identicalCopies(
+  dbSeq: string,
+  chains: Map<string, StructureResidue[]>,
+  best: ChainMapping
+): ChainMapping[] {
+  const copies = [best]
+  chains.forEach((residues, chain) => {
+    if (chain === best.chain) return
+    const mapping = mapChain(dbSeq, chain, residues)
+    if (mapping.identical >= 0.9 * best.identical && mapping.identical >= 0.9 * mapping.mapped) {
+      copies.push(mapping)
+    }
+  })
+  return copies
 }
 
 export type FragmentSites = {

@@ -1455,6 +1455,20 @@ class TestProteinStructureView:
         assert received == [
             {"op": "upload", "accession": "P60844", "name": "x.pdb", "data": "ATOM"}
         ]
+        # Switching to another of the structure's sources
+        pick = {
+            "type": "structure",
+            "op": "source",
+            "accession": "P60844",
+            "source": "pdb:1abc:A",
+            "nonce": "3",
+        }
+        assert view._handle_event(pick) is True
+        assert received[-1] == {
+            "op": "source",
+            "accession": "P60844",
+            "source": "pdb:1abc:A",
+        }
 
     def test_structure_is_validated(
         self, mock_streamlit, temp_cache_dir, sample_protein_sequence_data
@@ -1465,6 +1479,18 @@ class TestProteinStructureView:
         with pytest.raises(ValueError, match="format"):
             view.set_structure({"status": "ok", "format": "mol2", "data": ""})
         view.set_structure({"status": "missing", "message": "No structure"})
+        with pytest.raises(ValueError, match="source"):
+            view.set_structure({"status": "missing", "sources": [{"id": "alphafold"}]})
+        view.set_structure(
+            {
+                "status": "missing",
+                "source_id": "alphafold",
+                "sources": [
+                    {"id": "alphafold", "label": "AlphaFold DB model"},
+                    {"id": "pdb:1abc:A", "label": "PDB 1ABC", "subtitle": "X-ray"},
+                ],
+            }
+        )
 
     def test_options_survive_the_cache(
         self, mock_streamlit, temp_cache_dir, sample_protein_sequence_data
