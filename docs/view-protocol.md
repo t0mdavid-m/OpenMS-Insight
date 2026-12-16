@@ -5,8 +5,16 @@ them. Decided in [ADR 0002](adr/0002-host-independent-views.md). This draft is
 derived from what `rendering/bridge.py` and `js-component/src/stores/streamlit-data.ts`
 exchange today, with the Streamlit-specific parts moved out.
 
-Types are written in TypeScript; `openms_insight.contracts` mirrors them, and
-both are checked against the JSON fixtures in `js/packages/contracts/fixtures/`.
+Types are written in TypeScript in `@openms-insight/contracts`
+(`js/packages/contracts`); `openms_insight.contracts` mirrors them. Both ship a
+strict validator, and both are checked in CI against the same JSON fixtures in
+`js/packages/contracts/fixtures/{to-view,to-engine}/{valid,invalid}/`. A change
+to the protocol changes this document, both bindings and the fixtures in one
+pull request.
+
+In the JSON encoding, an Arrow table is `{ "arrow": "<base64 IPC stream>" }`. A
+binary transport may carry the bytes directly; the validators check the JSON
+form.
 
 ## Identities
 
@@ -55,7 +63,7 @@ interface ViewData {
   delta?: { base: DataHash; tables: string[] }   // today's _delta
   pagination?: { page: number; pageSize: number; totalRows: number }
 }
-type ArrowIPC = Uint8Array           // Arrow IPC stream bytes
+type ArrowIPC = { arrow: string }    // base64 Arrow IPC stream (JSON encoding)
 ```
 
 ## View to engine
