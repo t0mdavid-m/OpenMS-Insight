@@ -1,0 +1,82 @@
+/** Types and text helpers of the oligomer table. */
+
+export interface OligomerFit {
+  label: string
+  mass: number
+  error: number
+}
+
+export interface ChargeState {
+  z: number
+  mz: number
+  /** Intensity of the peak found at this m/z, null: expected, not found */
+  found: number | null
+  /** 'own': the row's charge, 'shared': a smaller unit has it too, else another state of the composition */
+  role: 'own' | 'shared' | 'state' | string
+}
+
+export interface OligomerSpectrum {
+  low: number
+  high: number
+  top: number
+  peaks: [number, number][]
+  states: ChargeState[]
+}
+
+export interface StructureChip {
+  id: string
+  label: string
+  kind?: string
+  title?: string
+}
+
+export interface OligomerRow {
+  group?: string
+  copies: [string, number, string][]
+  charge?: number | null
+  chance?: number | null
+  inside?: boolean
+  in_window?: boolean
+  mz?: number | null
+  shifted?: number | null
+  delta?: number | null
+  fits?: OligomerFit[] | null
+  pick?: number
+  spectrum?: OligomerSpectrum | null
+  chips?: StructureChip[]
+}
+
+export interface OligomerData {
+  headline?: string
+  headline_color?: string | null
+  caption?: string | null
+  window?: { low?: number | null; high?: number | null; peak?: number | null } | null
+  has_ms1?: boolean
+  selected?: [number, string] | null
+  rows?: OligomerRow[]
+}
+
+export function signed(v: number): string {
+  return (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v).toFixed(1)
+}
+
+export function fmt(v: number | null | undefined, digits: number): string {
+  return v == null ? '—' : Number(v).toFixed(digits)
+}
+
+export function chanceText(c: number): string {
+  if (c === 0) return '<0.001'
+  if (c < 0.001) return c.toExponential(0)
+  if (c < 0.1) return c.toPrecision(2)
+  return c.toFixed(2)
+}
+
+export function compositionText(copies: [string, number, string][]): string {
+  return copies.map((c) => `${c[1]} ${c[0]}`).join(' + ')
+}
+
+/** The m/z of a composition with the fit `pick` of its offset (null: none picked). */
+export function shiftedMz(row: OligomerRow, pick: number): number | null {
+  const fit = pick >= 0 ? row.fits?.[pick] : undefined
+  return fit && row.mz != null && row.charge ? row.mz + fit.mass / row.charge : null
+}

@@ -753,6 +753,16 @@ export interface ProteinSequenceViewComponentArgs extends BaseComponentArgs, Ima
 /**
  * Union type for all component arguments.
  */
+/**
+ * OligomerTable component arguments.
+ */
+export interface OligomerTableComponentArgs extends BaseComponentArgs {
+  componentType: 'OligomerTable'
+  title?: string | null
+  settingsLabel?: string | null
+  actions?: boolean
+}
+
 export type ComponentArgs =
   | TableComponentArgs
   | LinePlotComponentArgs
@@ -767,6 +777,7 @@ export type ComponentArgs =
   | DeconvolvedSpectrumComponentArgs
   | ProteinSequenceViewComponentArgs
   | ProteinStructureViewComponentArgs
+  | OligomerTableComponentArgs
 
 /**
  * Component layout entry.
