@@ -443,6 +443,10 @@ export interface DendrogramData {
 export interface ClusteredHeatmapComponentArgs extends BaseComponentArgs, ImageExportArgs {
   componentType: 'PlotlyClusteredHeatmap'
   idCol: string
+  /** Column of the sample metadata naming the columns (a click can select a column). */
+  sampleIdField?: string
+  /** Click selection: identifier -> idCol (the row) or sampleIdField (the column). */
+  interactivity?: InteractivityMapping
   /** Row labels (e.g. protein names), in clustered/rendered order. */
   rowLabels: string[]
   /** Column labels (e.g. sample names), in clustered/rendered order. */

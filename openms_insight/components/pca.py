@@ -6,6 +6,7 @@ import numpy as np
 import polars as pl
 
 from ..core.base import BaseComponent
+from ..core.multi_select import normalize_multi_select
 from ..core.registry import register_component
 
 
@@ -68,6 +69,7 @@ class PCAPlot(BaseComponent):
         measure: bool = True,
         image_format: str | None = None,
         svg_filename: str | None = None,
+        multi_select: dict[str, str] | None = None,
         zoom_identifier: str | None = None,
         **kwargs,
     ):
@@ -106,6 +108,13 @@ class PCAPlot(BaseComponent):
                 selection is present in state.
             interactivity: Mapping of identifier names to column names (of
                 the computed PCA table) for clicks.
+            multi_select: Mapping of an identifier name to a column of the
+                computed PCA table (e.g. ``{"samples": "sample_id"}``) for
+                selecting several samples at once with a box or lasso drag
+                (Shift adds). The identifier holds the sorted distinct values
+                of the column over the selected samples, or None; selected
+                samples are ringed, whichever component chose them.
+                Render-time only: not part of the cache.
             cache_path: Base path for cache storage. Default "." (current dir).
             regenerate_cache: If True, regenerate cache even if valid cache exists.
             title: Plot title displayed above the plot.
@@ -165,6 +174,8 @@ class PCAPlot(BaseComponent):
         # Render-time options, kept out of the cache config (see core/render_options.py)
         # Render-time: the name of the image download (see core/image_format.py)
         self._svg_filename = svg_filename
+        # Render-time: the PCA table is sent whole, so any of its columns works
+        self._multi_select = normalize_multi_select(multi_select)
         self._set_render_options(
             measure=measure,
             image_format=image_format,
@@ -195,6 +206,15 @@ class PCAPlot(BaseComponent):
             show_ellipses=show_ellipses,
             **kwargs,
         )
+        scores = self._preprocessed_data["pcaData"]
+        columns = set(scores.collect_schema().names())
+        for identifier, column in self._multi_select.items():
+            if column not in columns:
+                raise ValueError(
+                    f"multi_select column '{column}' for identifier "
+                    f"'{identifier}' not found in computed PCA data. "
+                    f"Available columns: {sorted(columns)}"
+                )
 
     def _validate_mappings(self) -> None:
         """Validate metadata presence; column-level checks happen after PCA runs.
@@ -432,6 +452,8 @@ class PCAPlot(BaseComponent):
             "showEllipses": self._show_ellipses,
             "interactivity": self._interactivity or {},
         }
+        if self._multi_select:
+            args["multiSelect"] = self._multi_select
         if self._title:
             args["title"] = self._title
         if self._svg_filename:

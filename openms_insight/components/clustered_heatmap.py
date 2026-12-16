@@ -66,6 +66,7 @@ class ClusteredHeatmap(BaseComponent):
         intensity_label: str | None = None,
         group_colors: dict[str, str] | None = None,
         multi_select: dict[str, str] | None = None,
+        interactivity: dict[str, str] | None = None,
         image_format: str | None = None,
         svg_filename: str | None = None,
         colorbar_editor: bool = True,
@@ -122,6 +123,12 @@ class ClusteredHeatmap(BaseComponent):
                 the cells (Shift adds, Alt removes). The identifier holds the
                 sorted labels of the selected rows, or None, and the selected
                 rows are outlined, whichever component chose them.
+            interactivity: Mapping of identifier names to ``id_col`` or
+                ``sample_id_field``: a click on a cell sets the identifier to
+                the label of its row (``id_col``) or of its column
+                (``sample_id_field``), e.g. ``{"protein": "ProteinName",
+                "sample": "sample_id"}``. The selected row or column is
+                outlined, whichever component chose it.
             image_format: Format of the image download: 'svg', 'png', 'jpeg'
                 or 'webp'. None (default) follows
                 ``openms_insight.set_image_format()`` (default 'svg') when the
@@ -176,6 +183,7 @@ class ClusteredHeatmap(BaseComponent):
             cache_id=cache_id,
             data=data,
             data_path=data_path,
+            interactivity=interactivity,
             cache_path=cache_path,
             regenerate_cache=regenerate_cache,
             # Pass component-specific params for subprocess recreation
@@ -206,6 +214,14 @@ class ClusteredHeatmap(BaseComponent):
         """
         if self._raw_data is None:
             return  # Skip validation when reconstructing from cache
+
+        for identifier, column in self._interactivity.items():
+            if column not in (self._id_col, self._sample_id_field):
+                raise ValueError(
+                    f"interactivity of a ClusteredHeatmap selects a row or a "
+                    f"column: map {identifier!r} to id_col {self._id_col!r} or "
+                    f"sample_id_field {self._sample_id_field!r}, not {column!r}"
+                )
 
         schema_names = self._raw_data.collect_schema().names()
         if self._id_col not in schema_names:
@@ -440,6 +456,8 @@ class ClusteredHeatmap(BaseComponent):
         args: dict[str, Any] = {
             "componentType": self._get_vue_component_name(),
             "idCol": self._id_col,
+            "sampleIdField": self._sample_id_field,
+            "interactivity": self._interactivity or {},
             "rowLabels": self.get_row_labels(),
             "colLabels": self.get_col_labels(),
             "rowDendrogram": self._preprocessed_data.get("row_dendrogram"),

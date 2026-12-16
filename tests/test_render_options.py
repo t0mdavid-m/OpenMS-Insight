@@ -189,3 +189,66 @@ def test_mirror_plot_x_markers(mock_streamlit, temp_cache_dir, sample_lineplot_d
     ]
     assert args["xMarkerTolerance"] == 0.5
     assert plain._compute_config_hash() == marked._compute_config_hash()
+
+
+# --- Selection parity: PCAPlot multi_select, ClusteredHeatmap clicks --------
+
+
+def _pca(request, temp_cache_dir, cache_id="pca_multi", **kwargs):
+    from openms_insight import PCAPlot
+
+    return PCAPlot(
+        cache_id=cache_id,
+        data=request.getfixturevalue("sample_quantification_data"),
+        metadata=request.getfixturevalue("sample_quantification_metadata"),
+        cache_path=str(temp_cache_dir),
+        **kwargs,
+    )
+
+
+def test_pca_multi_select(mock_streamlit, temp_cache_dir, request):
+    plain = _pca(request, temp_cache_dir)
+    assert "multiSelect" not in plain._get_component_args()
+    picked = _pca(request, temp_cache_dir, multi_select={"samples": "sample_id"})
+    assert picked._get_component_args()["multiSelect"] == {"samples": "sample_id"}
+    # Render-time: the same cache
+    assert plain._compute_config_hash() == picked._compute_config_hash()
+
+
+def test_pca_multi_select_checks_the_column(mock_streamlit, temp_cache_dir, request):
+    with pytest.raises(ValueError, match="multi_select column 'nope'"):
+        _pca(request, temp_cache_dir, multi_select={"samples": "nope"})
+
+
+def _clustered(request, temp_cache_dir, cache_id="clustered_click", **kwargs):
+    from openms_insight import ClusteredHeatmap
+
+    return ClusteredHeatmap(
+        cache_id=cache_id,
+        data=request.getfixturevalue("sample_quantification_data_complete"),
+        id_col="feature",
+        metadata=request.getfixturevalue("sample_quantification_metadata"),
+        cache_path=str(temp_cache_dir),
+        **kwargs,
+    )
+
+
+def test_clustered_heatmap_click_selection(mock_streamlit, temp_cache_dir, request):
+    plain = _clustered(request, temp_cache_dir, cache_id="plain")
+    assert plain._get_component_args()["interactivity"] == {}
+    clicked = _clustered(
+        request,
+        temp_cache_dir,
+        interactivity={"feature": "feature", "sample": "sample_id"},
+    )
+    args = clicked._get_component_args()
+    assert args["interactivity"] == {"feature": "feature", "sample": "sample_id"}
+    assert args["sampleIdField"] == "sample_id"
+    assert clicked.get_interactivity_identifiers() == ["feature", "sample"]
+
+
+def test_clustered_heatmap_click_column_must_be_row_or_sample(
+    mock_streamlit, temp_cache_dir, request
+):
+    with pytest.raises(ValueError, match="selects a row or a column"):
+        _clustered(request, temp_cache_dir, interactivity={"x": "s1"})

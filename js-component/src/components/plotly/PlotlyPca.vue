@@ -1,7 +1,7 @@
 <template>
   <div ref="hoverRoot" class="pca-plot">
     <MeasureHint v-if="args.measure" :measure="measure" />
-    <PlotToolbar :plot-id="id" :tools="toolbarTools" :stepper="args.stepper" :settings="args.toolbarSettings" />
+    <PlotToolbar :plot-id="id" :tools="toolbarTools" :stepper="args.stepper" :settings="args.toolbarSettings" :selection="!!multiSelectEnabled" />
     <div :id="id" class="pca-container" :style="{ minHeight: `${layout.height}px` }"></div>
     <PeakHoverTip
       :tip="hover.tip"
@@ -12,7 +12,7 @@
 </template>
 
 <script lang="ts">
-import { selectionOverlay } from '@/composables/useMultiSelect'
+import { clearSelectionTool, selectionOverlay, SELECTION_LAYOUT, useMultiSelect } from '@/composables/useMultiSelect'
 import { defineComponent, computed, type PropType } from 'vue'
 import Plotly from '@/plotly/gl2d'
 import { useStreamlitDataStore } from '@/stores/streamlit-data'
@@ -134,9 +134,17 @@ export default defineComponent({
       svgFilename: computed(() => props.args.svgFilename as string | undefined),
     })
 
+    const multi = useMultiSelect(computed(() => props.args.multiSelect))
+
     return {
       streamlitDataStore,
       ...plotlyScatter,
+      multiSelectEnabled: multi.enabled,
+      selectedCount: multi.selectedCount,
+      multiSelectionKey: multi.selectionKey,
+      isRowSelected: multi.isRowSelected,
+      applySelectedRows: multi.applyRows,
+      clearSelection: multi.clear,
       hover: usePeakHover(),
       measure: useMeasure(() => !!props.args.measure),
       layers: useLayers(),
@@ -149,11 +157,20 @@ export default defineComponent({
       isInitialized: false as boolean,
       // The zoom the plot shows, kept across redraws (Plotly.newPlot resets it)
       nativeZoom: null as ZoomValue | null,
+      // Zoom until the user picks box or lasso select in the toolbar (multi_select)
+      dragmode: 'zoom' as string,
+      // Whether Shift was held while dragging a selection: then samples are added
+      shiftHeld: false as boolean,
     }
   },
   computed: {
     toolbarTools(): PlotTool[] {
-      return [...this.measure.tools(), ...this.layers.tool(this.layerList, 'Groups'), this.downloadTool()]
+      return [
+        ...this.measure.tools(),
+        ...this.layers.tool(this.layerList, 'Groups'),
+        ...(this.multiSelectEnabled ? [clearSelectionTool(() => this.clearSelection(), this.selectedCount)] : []),
+        this.downloadTool(),
+      ]
     },
 
     id(): string {
@@ -294,10 +311,28 @@ export default defineComponent({
           // The read-out is PeakHoverTip (hoverinfo 'none' still fires hover and click)
           hoverinfo: 'none',
           customdata: points.indices,
+          ...this.selectionStyle(points.indices),
         })
       }
 
-      // The clicked sample, ringed as a box or lasso selection is elsewhere
+      // The samples of a box or lasso selection (multi_select), else the clicked sample
+      const selected = this.selectedRowIndices
+      if (selected.size > 0) {
+        const x: number[] = []
+        const y: number[] = []
+        for (const groupKey of this.orderedGroupKeys) {
+          if (!this.layers.visible(groupKey)) continue
+          const points = this.groupedPoints.get(groupKey)!
+          points.indices.forEach((rowIndex: number, i: number) => {
+            if (selected.has(rowIndex)) {
+              x.push(points.x[i])
+              y.push(points.y[i])
+            }
+          })
+        }
+        traces.push(...selectionOverlay(x, y, 9))
+        return traces
+      }
       const interactivity = this.args.interactivity || {}
       if (Object.keys(interactivity).length > 0) {
         const state = this.selectionStore.$state as Record<string, unknown>
@@ -318,6 +353,18 @@ export default defineComponent({
       }
 
       return traces
+    },
+
+    /** Row indices of the samples selected (multi_select; empty when none are). */
+    selectedRowIndices(): Set<number> {
+      const selected = new Set<number>()
+      if (!this.multiSelectEnabled) return selected
+      // Depend on the selection itself, not only on the data
+      void this.multiSelectionKey
+      this.pcaData.forEach((row, index) => {
+        if (this.isRowSelected(row as unknown as Record<string, unknown>)) selected.add(index)
+      })
+      return selected
     },
 
     /** The values of this plot's interactivity identifiers, to redraw the ring when one changes. */
@@ -413,6 +460,9 @@ export default defineComponent({
           x: 1,
         },
         height: (this.args.height || 400) - TOOLBAR_HEIGHT,
+        ...(this.multiSelectEnabled
+          ? { dragmode: this.dragmode as Plotly.Layout['dragmode'], ...SELECTION_LAYOUT }
+          : {}),
         xaxis: {
           title: { text: this.args.xLabel || this.args.xColumn },
           zeroline: true,
@@ -442,6 +492,10 @@ export default defineComponent({
   watch: {
     // The clicked sample changed (here or in another component)
     clickedKey() {
+      if (this.isInitialized && this.isDataReady) this.renderPlot()
+    },
+    // The selected samples changed (here or in another component)
+    multiSelectionKey() {
       if (this.isInitialized && this.isDataReady) this.renderPlot()
     },
     // A group shown or hidden from the toolbar
@@ -526,6 +580,7 @@ export default defineComponent({
           this.getPlotConfig(),
         )
         this.setupPcaClickHandler()
+        this.setupSelectHandlers()
         this.hover.bindPoints(element, this.$refs.hoverRoot as HTMLElement | null, (point) =>
           pointLines(point, this.args.xLabel || this.args.xColumn, this.args.yLabel || this.args.yColumn),
         )
@@ -575,6 +630,61 @@ export default defineComponent({
             this.selectionStore.updateSelection(identifier, value)
           }
         }
+      })
+    },
+
+    /** Plotly's selection styling for a trace whose points are rows `indices`. */
+    selectionStyle(indices: number[]): Record<string, unknown> {
+      const selected = this.selectedRowIndices
+      if (selected.size === 0) return {}
+      const points: number[] = []
+      indices.forEach((rowIndex, pointIndex) => {
+        if (selected.has(rowIndex)) points.push(pointIndex)
+      })
+      return {
+        selectedpoints: points,
+        selected: { marker: { opacity: 1 } },
+        unselected: { marker: { opacity: 0.25 } },
+      }
+    },
+
+    /** Box and lasso select (multi_select): the samples inside, Shift adds. */
+    setupSelectHandlers(): void {
+      if (!this.multiSelectEnabled) return
+      const element = document.getElementById(this.id) as Plotly.PlotlyHTMLElement | null
+      if (!element) return
+      if (!element.dataset.shiftListener) {
+        element.dataset.shiftListener = '1'
+        element.addEventListener(
+          'mousedown',
+          (e: MouseEvent) => {
+            this.shiftHeld = e.shiftKey
+          },
+          true,
+        )
+      }
+      element.on('plotly_relayout', (eventData: Plotly.PlotRelayoutEvent) => {
+        const mode = (eventData as Record<string, unknown>).dragmode
+        if (typeof mode === 'string') this.dragmode = mode
+      })
+      element.on('plotly_selected', (eventData: Plotly.PlotSelectionEvent | undefined) => {
+        // A click without dragging also ends in plotly_selected, without points
+        if (!eventData || !eventData.points) return
+        const rows: Record<string, unknown>[] = []
+        for (const point of eventData.points) {
+          const rowIndex = (point as unknown as { customdata?: unknown }).customdata
+          if (typeof rowIndex === 'number' && this.pcaData[rowIndex]) {
+            rows.push(this.pcaData[rowIndex] as unknown as Record<string, unknown>)
+          }
+        }
+        if (rows.length === 0 && !this.shiftHeld) {
+          this.clearSelection()
+          return
+        }
+        this.applySelectedRows(rows, this.shiftHeld ? 'add' : 'replace')
+      })
+      element.on('plotly_deselect', () => {
+        this.clearSelection()
       })
     },
 
