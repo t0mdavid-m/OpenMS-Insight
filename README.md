@@ -9,6 +9,7 @@ Interactive visualization components for mass spectrometry data in Streamlit, ba
 ## Features
 
 - **Cross-component selection linking** via shared identifiers
+- **Full screen with a linked panel** on every component: from full screen, show every linked view side by side and arrange them (see [CONTRIBUTING.md](CONTRIBUTING.md#full-screen-and-the-panel-view))
 - **Memory-efficient preprocessing** via subprocess isolation
 - **Automatic disk caching** with config-based invalidation
 - **Cache reconstruction** - components can be restored from cache without re-specifying configuration

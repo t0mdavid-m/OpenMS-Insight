@@ -1,14 +1,20 @@
 /**
  * Full screen for every view.
  *
- * Each view lives in a frame of its own, so the frame's document is the view:
- * putting it in full screen shows that view alone, whatever kind it is. App.vue
- * gives the view the screen's height while it is shown so; the plot toolbar
- * offers the switch on every plot, and the other views put FullscreenButton in
- * their own toolbars.
+ * Each view lives in a frame of its own. When the page around it can be reached
+ * (same origin, as in Streamlit), full screen puts the page in full screen and
+ * shows the view as a tile, from which the viewer can open the view's whole
+ * panel: every view linked to it, arranged side by side (utils/panel). Otherwise
+ * the frame's own document goes full screen, which shows the view alone.
+ *
+ * Either way `fullscreen` is true while the view fills its share of the screen,
+ * and App.vue gives the view the frame's height (`screenHeight`). The plot
+ * toolbar offers the switch on every plot, and the other views put
+ * FullscreenButton in their own toolbars.
  */
 import { ref } from 'vue'
 import { plotly } from '@/plotly/current'
+import { openFullscreenPanel, openPanel, panelAvailable, TILE_ATTRIBUTE, TILE_EVENT } from './panel/framePanel'
 
 /** The view fills the screen. */
 export const fullscreen = ref(false)
@@ -18,28 +24,49 @@ export const screenHeight = ref(typeof window === 'undefined' ? 0 : window.inner
 
 let listening = false
 
+/** Whether the page shows this view as a tile of its full screen panel. */
+function isTile(): boolean {
+  try {
+    return !!window.frameElement?.hasAttribute(TILE_ATTRIBUTE)
+  } catch {
+    return false
+  }
+}
+
+function sync(): void {
+  fullscreen.value = !!document.fullscreenElement || isTile()
+  screenHeight.value = window.innerHeight
+}
+
 function listen(): void {
   if (listening || typeof document === 'undefined') return
   listening = true
-  document.addEventListener('fullscreenchange', () => {
-    fullscreen.value = !!document.fullscreenElement
-    screenHeight.value = window.innerHeight
+  document.addEventListener('fullscreenchange', sync)
+  // The page made this view a tile, moved it, or gave it back
+  window.addEventListener(TILE_EVENT, () => {
+    sync()
+    // A tile can change width alone, which does not redraw the plots
+    requestAnimationFrame(() => resizePlots(0))
   })
   window.addEventListener('resize', () => {
     screenHeight.value = window.innerHeight
   })
 }
 
-/** Whether this frame may go full screen (the page must allow it). */
+/** Whether this view may go full screen (the page must allow it). */
 export function fullscreenAvailable(): boolean {
-  return typeof document !== 'undefined' && document.fullscreenEnabled !== false
+  if (typeof document === 'undefined') return false
+  return panelAvailable() || document.fullscreenEnabled !== false
 }
 
 export function toggleFullscreen(): void {
   listen()
-  if (document.fullscreenElement) {
+  const panel = openPanel()
+  if (panel) {
+    panel.close()
+  } else if (document.fullscreenElement) {
     void document.exitFullscreen()
-  } else {
+  } else if (!(panelAvailable() && openFullscreenPanel())) {
     void document.documentElement.requestFullscreen?.()
   }
 }
