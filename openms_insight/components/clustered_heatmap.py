@@ -6,7 +6,6 @@ import numpy as np
 import polars as pl
 
 from ..core.base import BaseComponent
-from ..core.image_format import image_format_args, validate_image_format
 from ..core.multi_select import normalize_multi_select
 from ..core.registry import register_component
 
@@ -40,6 +39,7 @@ class ClusteredHeatmap(BaseComponent):
     """
 
     _component_type: str = "clustered_heatmap"
+    _render_features = ("image_format",)
     #: Its view has a plot toolbar (help, settings; it has no filters to step)
     _supports_stepper = True
 
@@ -67,6 +67,7 @@ class ClusteredHeatmap(BaseComponent):
         group_colors: dict[str, str] | None = None,
         multi_select: dict[str, str] | None = None,
         image_format: str | None = None,
+        svg_filename: str | None = None,
         colorbar_editor: bool = True,
         **kwargs,
     ):
@@ -125,6 +126,9 @@ class ClusteredHeatmap(BaseComponent):
                 or 'webp'. None (default) follows
                 ``openms_insight.set_image_format()`` (default 'svg') when the
                 component is drawn. Render-time only: not part of the cache.
+            svg_filename: File name (without extension) of the image
+                download (default: the title). Render-time only: not part of
+                the cache.
             colorbar_editor: The colorbar, drawn below the plot, opens an
                 editor on click: one, two or three colors, presets, reverse and
                 reset (default True; False keeps ``colorscale``). Render-time
@@ -160,8 +164,12 @@ class ClusteredHeatmap(BaseComponent):
                     f"{identifier!r} to id_col {id_col!r}, not {column!r}"
                 )
 
-        # Render-time option, kept out of the cache config (see core/image_format.py)
-        self._image_format = validate_image_format(image_format, allow_none=True)
+        # Render-time options, kept out of the cache config (see core/render_options.py)
+        # Render-time: the name of the image download (see core/image_format.py)
+        self._svg_filename = svg_filename
+        self._set_render_options(
+            image_format=image_format,
+        )
         self._colorbar_editor = bool(colorbar_editor)
 
         super().__init__(
@@ -450,5 +458,7 @@ class ClusteredHeatmap(BaseComponent):
             args["multiSelect"] = self._multi_select
         if not self._colorbar_editor:
             args["colorbarEditor"] = False
-        args.update(image_format_args(self._image_format))
+        if self._svg_filename:
+            args["svgFilename"] = self._svg_filename
+        args.update(self._render_option_args())
         return args

@@ -928,7 +928,7 @@ export default defineComponent({
         downloadTool({
           plotId: this.id,
           format: () => imageFormatOf(this.args.imageFormat),
-          filename: () => this.args.title || 'plot',
+          filename: () => this.args.svgFilename || this.args.title || 'plot',
         }),
       ]
     },

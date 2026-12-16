@@ -109,6 +109,7 @@ export default defineComponent({
       getData: () => [],
       title: computed(() => props.args.title),
       imageFormat: computed(() => props.args.imageFormat),
+      svgFilename: computed(() => props.args.svgFilename as string | undefined),
     })
 
     const multi = useMultiSelect(computed(() => props.args.multiSelect))

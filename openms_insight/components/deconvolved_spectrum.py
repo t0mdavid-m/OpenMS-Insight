@@ -5,23 +5,9 @@ from typing import Any
 import polars as pl
 
 from ..core.base import BaseComponent
-from ..core.image_format import image_format_args, validate_image_format
-from ..core.keep_zoom import keep_zoom_args, validate_keep_zoom
-from ..core.measure import (
-    DEFAULT_MEASURE_TOLERANCE,
-    measure_args,
-    validate_measure,
-    validate_measure_residues,
-    validate_measure_tolerance,
-)
+from ..core.measure import DEFAULT_MEASURE_TOLERANCE
 from ..core.registry import register_component
 from ..core.tag_ladder import ladder_steps
-from ..core.top_peak_labels import (
-    top_peak_label_args,
-    validate_show_top_peak_labels,
-    validate_top_peak_labels,
-)
-from ..core.zoom import validate_zoom_identifier, zoom_args
 from ..preprocessing.filtering import filter_and_collect_cached
 
 # What each view draws and what it is called
@@ -90,6 +76,14 @@ class DeconvolvedSpectrum(BaseComponent):
     _supports_stepper = True
 
     _component_type: str = "deconvolved_spectrum"
+    _render_features = (
+        "measure",
+        "measure_residues",
+        "image_format",
+        "keep_zoom",
+        "top_peak_labels",
+        "zoom_identifier",
+    )
     # One row holds a whole spectrum: keep row groups small so that selecting a
     # spectrum reads a few spectra rather than a large slice of the run.
     _parquet_row_group_size = 64
@@ -231,25 +225,20 @@ class DeconvolvedSpectrum(BaseComponent):
         # Isolation window marked in the m/z views (set per render, not cached)
         self._isolation_window: dict[str, float] | None = None
 
-        # Render-time options, kept out of the cache config (see core/measure.py)
-        self._measure = validate_measure(measure)
-        self._measure_tolerance = validate_measure_tolerance(measure_tolerance)
-        self._measure_residues = validate_measure_residues(measure_residues)
+        # Render-time options, kept out of the cache config (see core/render_options.py)
+        self._set_render_options(
+            measure=measure,
+            measure_tolerance=measure_tolerance,
+            measure_residues=measure_residues,
+            image_format=image_format,
+            keep_zoom=keep_zoom,
+            top_peak_labels=top_peak_labels,
+            show_top_peak_labels=show_top_peak_labels,
+            zoom_identifier=zoom_identifier,
+        )
 
-        # Render-time option, kept out of the cache config (see core/image_format.py)
-        self._image_format = validate_image_format(image_format, allow_none=True)
-
-        # Render-time option, kept out of the cache config (see core/keep_zoom.py)
-        self._keep_zoom = validate_keep_zoom(keep_zoom)
-
-        # Render-time options, kept out of the cache config (see core/top_peak_labels.py)
-        self._top_peak_labels = validate_top_peak_labels(top_peak_labels)
-        self._show_top_peak_labels = validate_show_top_peak_labels(show_top_peak_labels)
         # Render-time option, kept out of the cache config
         self._fragment_matches_identifier = fragment_matches_identifier
-
-        # Render-time option, kept out of the cache config (see core/zoom.py)
-        self._zoom_identifier = validate_zoom_identifier(zoom_identifier)
 
         super().__init__(
             cache_id=cache_id,
@@ -553,13 +542,5 @@ class DeconvolvedSpectrum(BaseComponent):
             # The spectrum is told apart by its first filter column, which is
             # always among the data sent to Vue
             args["spectrumKeyColumn"] = next(iter(self._filters.values()), None)
-        args.update(
-            measure_args(self._measure, self._measure_tolerance, self._measure_residues)
-        )
-        args.update(image_format_args(self._image_format))
-        args.update(zoom_args(self._zoom_identifier))
-        args.update(keep_zoom_args(self._keep_zoom))
-        args.update(
-            top_peak_label_args(self._top_peak_labels, self._show_top_peak_labels)
-        )
+        args.update(self._render_option_args())
         return args

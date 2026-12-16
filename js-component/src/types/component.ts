@@ -55,6 +55,49 @@ export interface PeakLabelArgs {
 export interface ImageExportArgs {
   /** Format of the download: set_image_format() or the component's image_format. */
   imageFormat?: 'svg' | 'png' | 'jpeg' | 'webp'
+  /** File name (without extension) of the image download; the title if unset. */
+  svgFilename?: string
+}
+
+/**
+ * The tools shared by the stick spectra (LinePlot, MirrorPlot,
+ * DeconvolvedSpectrum). Mirrors core/render_options.py.
+ */
+export interface SpectrumToolArgs {
+  /** Start with the zoom pinned (kept when new data is plotted; composables/usePinZoom.ts). */
+  keepZoom?: boolean
+  /** How many of the most intense peaks in view "Label top peaks" labels (0: no button). */
+  topPeakLabels?: number
+  /** Start with the top peak labels shown. */
+  showTopPeakLabels?: boolean
+}
+
+/**
+ * Labelled vertical markers at x positions (core/x_markers.py, utils/xMarkers.ts).
+ */
+export interface XMarkerArgs {
+  /** Labelled x markers sorted by x (x_markers). */
+  xMarkers?: Array<{ x: number; label: string; color?: string }> | null
+  /** Distance within which a marker takes a peak (x_marker_tolerance). */
+  xMarkerTolerance?: number | null
+}
+
+/**
+ * A shaded m/z window from the shared state (core/mz_window.py, utils/mzWindow.ts).
+ */
+export interface MzWindowArgs {
+  /** State identifier of an x window to shade (a centre or [low, high]). */
+  windowIdentifier?: string
+  /** Half-width of the band around a stored centre. */
+  windowTolerance?: number
+}
+
+/**
+ * The copy-USI button (core/usi.py, utils/usi.ts).
+ */
+export interface UsiArgs {
+  /** Universal Spectrum Identifier of the shown spectrum; {identifier} placeholders read the state. */
+  usi?: string
 }
 
 /**
@@ -184,7 +227,11 @@ export interface LinePlotComponentArgs
   extends BaseComponentArgs,
     MeasureArgs,
     PeakLabelArgs,
-    ImageExportArgs {
+    ImageExportArgs,
+    SpectrumToolArgs,
+    XMarkerArgs,
+    MzWindowArgs,
+    UsiArgs {
   componentType: 'PlotlyLineplotUnified' | 'PlotlyLineplot'
   title: string
   xLabel?: string
@@ -197,15 +244,6 @@ export interface LinePlotComponentArgs
   highlightColumn?: string // Column name for highlight mask (boolean)
   annotationColumn?: string // Column name for annotation text
   height?: number // Component height in pixels
-  keepZoom?: boolean // Start with the zoom pinned (kept when new data is plotted)
-  topPeakLabels?: number // How many of the most intense peaks in view the "Label top peaks" button labels (0: no button)
-  showTopPeakLabels?: boolean // Start with the top peak labels shown
-  windowIdentifier?: string // State identifier of an x window to shade (a centre or [low, high])
-  windowTolerance?: number // Half-width of the band around a stored centre
-  windowToleranceUnit?: 'Da' | 'ppm' | 'm/z'
-  usi?: string // Universal Spectrum Identifier of the shown spectrum; {identifier} placeholders read the state
-  xMarkers?: Array<{ x: number; label: string; color?: string }> | null // Labelled x markers sorted by x (x_markers)
-  xMarkerTolerance?: number | null // Distance within which a marker takes a peak (x_marker_tolerance)
 }
 
 export interface LinePlotStyling {
@@ -243,7 +281,6 @@ export interface HeatmapComponentArgs extends BaseComponentArgs, MeasureArgs, Im
   /** Label of the height axis in 3D (default: the intensity label) */
   zLabel?: string
   title?: string
-  svgFilename?: string
   scrollZoom?: boolean
   xColumn: string
   yColumn: string
@@ -450,13 +487,13 @@ export interface MirrorPlotComponentArgs
   extends BaseComponentArgs,
     MeasureArgs,
     PeakLabelArgs,
-    ImageExportArgs {
+    ImageExportArgs,
+    SpectrumToolArgs,
+    XMarkerArgs,
+    MzWindowArgs,
+    UsiArgs {
   componentType: 'PlotlyMirrorPlot'
-  topPeakLabels?: number // How many of the most intense peaks in view the "Label top peaks" button labels per side (0: no button)
-  showTopPeakLabels?: boolean // Start with the top peak labels shown
   title?: string
-  /** File name (without extension) of the image download. */
-  svgFilename?: string
   /** Label shown inside the top half of the figure. */
   titleTop?: string
   /** Label shown inside the bottom half of the figure. */
@@ -471,12 +508,6 @@ export interface MirrorPlotComponentArgs
   styling?: MirrorPlotStyling
   config?: Record<string, unknown>
   height?: number
-  /** Start with the zoom pinned (the pin button in the plot toolbar toggles it). */
-  keepZoom?: boolean
-  windowIdentifier?: string // State identifier of an x window to shade (a centre or [low, high])
-  windowTolerance?: number // Half-width of the band around a stored centre
-  windowToleranceUnit?: 'Da' | 'ppm' | 'm/z'
-  usi?: string // Universal Spectrum Identifier of the shown spectrum; {identifier} placeholders read the state
 }
 
 export interface MirrorPlotStyling {
@@ -514,7 +545,6 @@ export interface SeriesPlotComponentArgs extends BaseComponentArgs, MeasureArgs,
   hoverColumn?: string | null
   /** Column whose value in the first shown row is added to the title */
   subtitleColumn?: string | null
-  svgFilename?: string
   interactivity?: InteractivityMapping
   height?: number
   /** Column splitting the rows into views, one shown at a time */
@@ -572,18 +602,20 @@ export interface Plot3DComponentArgs extends BaseComponentArgs, ImageExportArgs 
   /** Point the camera looks at */
   cameraCenter?: { x: number; y: number; z: number } | null
   showLegend?: boolean
-  svgFilename?: string
   height?: number
 }
 
 /**
  * Deconvolved spectrum component arguments.
  */
-export interface DeconvolvedSpectrumComponentArgs extends BaseComponentArgs, MeasureArgs, ImageExportArgs {
-  keepZoom?: boolean // Start with the zoom pinned (kept when new data is plotted)
+export interface DeconvolvedSpectrumComponentArgs
+  extends BaseComponentArgs,
+    MeasureArgs,
+    PeakLabelArgs,
+    ImageExportArgs,
+    SpectrumToolArgs,
+    XMarkerArgs {
   componentType: 'PlotlyDeconvolvedSpectrum'
-  topPeakLabels?: number // How many of the most intense peaks in view the "Label top peaks" button labels (0: no button)
-  showTopPeakLabels?: boolean // Start with the top peak labels shown
   view: 'deconvolved' | 'annotated' | 'ladder'
   title: string
   /** Title while a ladder view shows the raw peaks of a mass */
@@ -604,7 +636,6 @@ export interface DeconvolvedSpectrumComponentArgs extends BaseComponentArgs, Mea
     annotationColors?: Record<string, string>
   }
   config?: { xPosScalingFactor?: number; xPosScalingThreshold?: number }
-  svgFilename?: string
   /** Sequence tag drawn in the ladder view */
   ladder?: {
     masses: number[]
@@ -740,7 +771,6 @@ export interface ProteinSequenceViewComponentArgs extends BaseComponentArgs, Ima
   settings?: FragmentSettings | null
   /** Sequence tag to mark (0-based residues) */
   tag?: { startPos: number; endPos: number } | null
-  svgFilename?: string
   /** Colour of the dialog buttons (default: the theme's primary colour) */
   accentColor?: string | null
   /** Heading of an entry's mass summary (default 'Identification') */

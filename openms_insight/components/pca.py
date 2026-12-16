@@ -6,13 +6,7 @@ import numpy as np
 import polars as pl
 
 from ..core.base import BaseComponent
-from ..core.image_format import image_format_args, validate_image_format
-from ..core.measure import (
-    measure_args,
-    validate_measure,
-)
 from ..core.registry import register_component
-from ..core.zoom import validate_zoom_identifier, zoom_args
 
 
 @register_component("pca")
@@ -47,6 +41,7 @@ class PCAPlot(BaseComponent):
     _supports_stepper = True
 
     _component_type: str = "pca"
+    _render_features = ("measure", "image_format", "zoom_identifier")
 
     def __init__(
         self,
@@ -72,6 +67,7 @@ class PCAPlot(BaseComponent):
         show_ellipses: bool = True,
         measure: bool = True,
         image_format: str | None = None,
+        svg_filename: str | None = None,
         zoom_identifier: str | None = None,
         **kwargs,
     ):
@@ -134,6 +130,9 @@ class PCAPlot(BaseComponent):
                 or 'webp'. None (default) follows
                 ``openms_insight.set_image_format()`` (default 'svg') when the
                 component is drawn. Render-time only: not part of the cache.
+            svg_filename: File name (without extension) of the image
+                download (default: the title). Render-time only: not part of
+                the cache.
             zoom_identifier: State identifier the plot keeps its zoom under,
                 ``{"x": [lo, hi], "y": [lo, hi]}`` (default None: the zoom stays
                 in the browser). The plot reports its ranges there after a zoom
@@ -163,14 +162,14 @@ class PCAPlot(BaseComponent):
         self._current_pc_x = pc_x
         self._current_pc_y = pc_y
 
-        # Render-time options, kept out of the cache config (see core/measure.py)
-        self._measure = validate_measure(measure)
-
-        # Render-time option, kept out of the cache config (see core/image_format.py)
-        self._image_format = validate_image_format(image_format, allow_none=True)
-
-        # Render-time option, kept out of the cache config (see core/zoom.py)
-        self._zoom_identifier = validate_zoom_identifier(zoom_identifier)
+        # Render-time options, kept out of the cache config (see core/render_options.py)
+        # Render-time: the name of the image download (see core/image_format.py)
+        self._svg_filename = svg_filename
+        self._set_render_options(
+            measure=measure,
+            image_format=image_format,
+            zoom_identifier=zoom_identifier,
+        )
 
         super().__init__(
             cache_id=cache_id,
@@ -435,9 +434,9 @@ class PCAPlot(BaseComponent):
         }
         if self._title:
             args["title"] = self._title
-        args.update(measure_args(self._measure))
-        args.update(image_format_args(self._image_format))
-        args.update(zoom_args(self._zoom_identifier))
+        if self._svg_filename:
+            args["svgFilename"] = self._svg_filename
+        args.update(self._render_option_args())
         return args
 
     def __call__(
