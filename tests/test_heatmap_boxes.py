@@ -164,3 +164,28 @@ def test_no_rectangles_needs_centers(mock_streamlit, temp_cache_dir, points, fea
     plot = _heatmap(points, temp_cache_dir, "boxnothing")
     with pytest.raises(ValueError):
         _set(plot, features, rectangles=False)
+
+
+def test_text_reaches_vue(mock_streamlit, temp_cache_dir, points, features):
+    labelled = features.with_columns(
+        rt=pl.col("rt_start"),
+        mz=pl.col("mz_start"),
+        info=pl.format("feature {}", pl.col("feature_id")),
+    )
+    plot = _set(
+        _heatmap(points, temp_cache_dir, "boxtext"),
+        labelled,
+        centers=("rt", "mz"),
+        text_column="info",
+    )
+
+    boxes = plot._prepare_vue_data({})["boxData"]
+
+    assert boxes["text"].tolist() == ["feature 7", "feature 8", "feature 9"]
+    assert plot._get_component_args()["boxes"]["text"] is True
+
+
+def test_text_needs_centers(mock_streamlit, temp_cache_dir, points, features):
+    plot = _heatmap(points, temp_cache_dir, "boxtextnocenter")
+    with pytest.raises(ValueError):
+        _set(plot, features.with_columns(info=pl.lit("x")), text_column="info")

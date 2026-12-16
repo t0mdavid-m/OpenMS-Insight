@@ -899,7 +899,13 @@ export default defineComponent({
           size: rows.map((b) => (hasSelection && b.id === selected ? 11 : 6)),
           line: { color: 'white', width: 1 },
         },
-        hoverinfo: 'skip',
+        ...(this.args.boxes?.text
+          ? {
+              hovertext: rows.map((b) => b.text ?? ''),
+              // The read-out is PeakHoverTip, as for the points
+              hoverinfo: 'none',
+            }
+          : { hoverinfo: 'skip' }),
         // Not a row of heatmapData: keeps the shared click handler away from it
         customdata: rows.map(() => 'box'),
       } as Plotly.Data
