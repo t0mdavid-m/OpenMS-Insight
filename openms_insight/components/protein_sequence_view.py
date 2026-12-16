@@ -687,8 +687,10 @@ class ProteinSequenceView(BaseComponent):
         rows = data.head(1).collect().to_dicts()
         return rows[0] if rows else None
 
-    def _prepare_vue_data(self, state: dict[str, Any]) -> dict[str, Any]:
-        row = self._selected_row(state)
+    def _row_payload(
+        self, row: dict[str, Any] | None
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        """The sequence and spectrum payload of one data row."""
         sequence_data: dict[str, Any] | None = None
         spectrum_data: dict[str, Any] | None = None
         if row is not None:
@@ -713,6 +715,10 @@ class ProteinSequenceView(BaseComponent):
                     spectrum_data["key"] = _json_safe(
                         row.get(self._spectrum_key_column)
                     )
+        return sequence_data, spectrum_data
+
+    def _prepare_vue_data(self, state: dict[str, Any]) -> dict[str, Any]:
+        sequence_data, spectrum_data = self._row_payload(self._selected_row(state))
         payload = {"sequenceData": sequence_data, "spectrumData": spectrum_data}
         proforma = self._read_app_proforma(state)
         if proforma is not None:

@@ -115,6 +115,8 @@ class ProteinStructureView(ProteinSequenceView):
         self._structure: dict[str, Any] | None = None
         # Handler of uploads and removals (set per render, not cached)
         self._structure_handler: Callable[[dict[str, Any]], Any] | None = None
+        # Further entries drawn on other chains (set per render, not cached)
+        self._partners: list[dict[str, Any]] = []
         super().__init__(
             cache_id=cache_id,
             data=data,
@@ -151,6 +153,7 @@ class ProteinStructureView(ProteinSequenceView):
         self._viewer_height = config.get("viewer_height", 480)
         self._structure = None
         self._structure_handler = None
+        self._partners = []
 
     def _get_vue_component_name(self) -> str:
         return "ProteinStructureView"
@@ -192,6 +195,76 @@ class ProteinStructureView(ProteinSequenceView):
         self._structure = structure
         return self
 
+    def set_partners(
+        self, partners: list[dict[str, Any]] | None
+    ) -> "ProteinStructureView":
+        """
+        Further entries of the data to draw on other chains of the structure
+        with the next render, e.g. the other proteins of a complex that were
+        identified from the same spectrum.
+
+        Each partner's sequence is aligned to the chains the selected entry
+        does not take, and the chains it maps to are coloured by its own
+        fragment evidence, as the entry's chains are. Partners that match no
+        chain stay grey, like any other chain.
+
+        Args:
+            partners: None or a list of {'where': {column: value, ...},
+                'label': str}: ``where`` picks the partner's row of the data
+                (the first one matching every column; the columns must be
+                among the filter, sequence or spectrum columns), ``label``
+                names it in the hover text and legend.
+
+        Returns:
+            Self for method chaining.
+        """
+        checked: list[dict[str, Any]] = []
+        for partner in partners or []:
+            where = partner.get("where") if isinstance(partner, dict) else None
+            if not isinstance(where, dict) or not where:
+                raise ValueError("every partner needs a non-empty 'where' mapping")
+            checked.append(
+                {"where": dict(where), "label": str(partner.get("label") or "")}
+            )
+        self._partners = checked
+        return self
+
+    def _partner_row(self, where: dict[str, Any]) -> dict[str, Any] | None:
+        data = self._preprocessed_data.get("data")
+        if data is None:
+            data = self._raw_data
+        if data is None:
+            return None
+        if isinstance(data, pl.DataFrame):
+            data = data.lazy()
+        columns = data.collect_schema().names()
+        for column, value in where.items():
+            if column not in columns:
+                return None
+            if isinstance(value, float) and value.is_integer():
+                value = int(value)
+            data = data.filter(pl.col(column) == value)
+        rows = data.head(1).collect().to_dicts()
+        return rows[0] if rows else None
+
+    def _partner_payload(self) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for partner in self._partners:
+            row = self._partner_row(partner["where"])
+            if row is None:
+                continue
+            sequence_data, spectrum_data = self._row_payload(row)
+            if sequence_data is None:
+                continue
+            out.append(
+                {
+                    "label": partner["label"],
+                    "sequenceData": sequence_data,
+                    "spectrumData": spectrum_data,
+                }
+            )
+        return out
+
     def on_structure_action(
         self, handler: Callable[[dict[str, Any]], Any] | None
     ) -> "ProteinStructureView":
@@ -229,13 +302,15 @@ class ProteinStructureView(ProteinSequenceView):
     def _get_render_key(self) -> str | None:
         # The structure's text can be large: hash its identity, not the text
         structure = self._structure
-        if structure is None:
+        if structure is None and not self._partners:
             return None
-        text = structure.get("data") or ""
-        key = {
-            **{k: v for k, v in structure.items() if k != "data"},
-            "data": hashlib.md5(text.encode()).hexdigest(),
-        }
+        key: dict[str, Any] = {"partners": self._partners}
+        if structure is not None:
+            text = structure.get("data") or ""
+            key["structure"] = {
+                **{k: v for k, v in structure.items() if k != "data"},
+                "data": hashlib.md5(text.encode()).hexdigest(),
+            }
         return hashlib.md5(
             json.dumps(key, sort_keys=True, default=str).encode()
         ).hexdigest()
@@ -243,8 +318,14 @@ class ProteinStructureView(ProteinSequenceView):
     def _prepare_vue_data(self, state: dict[str, Any]) -> dict[str, Any]:
         data = super()._prepare_vue_data(state)
         data["structure"] = self._structure
+        partners = self._partner_payload()
+        data["partners"] = partners
         data["_hash"] = hashlib.md5(
-            json.dumps([data["_hash"], self._get_render_key()]).encode()
+            json.dumps(
+                [data["_hash"], self._get_render_key(), partners],
+                sort_keys=True,
+                default=str,
+            ).encode()
         ).hexdigest()
         return data
 

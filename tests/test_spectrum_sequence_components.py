@@ -1401,6 +1401,35 @@ class TestProteinStructureView:
         view.set_structure({"status": "ok", "format": "pdb", "data": "ATOM  2"})
         assert view._prepare_vue_data({"protein": 1})["_hash"] != data["_hash"]
 
+    def test_partners(
+        self, mock_streamlit, temp_cache_dir, sample_protein_sequence_data
+    ):
+        view = self._view(sample_protein_sequence_data, temp_cache_dir)
+        assert view._prepare_vue_data({"protein": 1})["partners"] == []
+        before = view._prepare_vue_data({"protein": 1})["_hash"]
+        key_before = view._get_render_key()
+
+        view.set_partners(
+            [
+                {"where": {"hit_index": 0}, "label": "Partner"},
+                {"where": {"hit_index": 99}, "label": "Missing"},
+                {"where": {"no_such_column": 1}, "label": "Unknown column"},
+            ]
+        )
+        data = view._prepare_vue_data({"protein": 1})
+        assert [p["label"] for p in data["partners"]] == ["Partner"]
+        partner = data["partners"][0]
+        expected = view._row_payload(view._partner_row({"hit_index": 0}))
+        assert partner["sequenceData"] == expected[0]
+        assert partner["spectrumData"] == expected[1]
+        assert data["_hash"] != before
+        assert view._get_render_key() != key_before
+
+        view.set_partners(None)
+        assert view._prepare_vue_data({"protein": 1})["partners"] == []
+        with pytest.raises(ValueError):
+            view.set_partners([{"label": "no where"}])
+
     def test_new_structure_is_not_served_stale(
         self, mock_streamlit, temp_cache_dir, sample_protein_sequence_data
     ):
