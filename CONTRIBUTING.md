@@ -637,19 +637,27 @@ panel is every view reachable that way, so a table, the spectrum it filters and 
 3D plot of the same spectrum come together, while an unrelated plot on the page
 stays out.
 
-What the viewer can do in full screen:
+Full screen has three view modes, chosen in the bar at the top:
 
-- **This view / Linked panel** in the bar at the top switch between the view alone
-  and its panel. Selections work in the panel as on the page.
-- **Focus, Grid, Columns, Rows** choose the layout. Focus shows one view large and
-  the others beside it; its divider sets the large view's width.
-- Dragging a view by its title onto another swaps them. **Main** makes a view the
-  large one, **Alone** shows it by itself, **✕** hides it from the panel (its chip in
-  the bar brings it back), **Reset** restores the first arrangement.
-- The arrangement is kept per panel for the browser session. Esc or **Exit full
-  screen** returns to the page.
+- **This view**: the view alone, filling the screen.
+- **Side by side**: the view on one half of the screen and the rest of the page,
+  without the view, on the other. The page half scrolls and works as usual, so a
+  selection made there updates the large view. The divider sets the view's width,
+  **⇄ Swap sides** moves the view to the other side.
+- **Linked panel**: the view with every view linked to it, arranged by the viewer.
+  **Focus, Grid, Columns, Rows** choose the layout; Focus shows one view large and
+  the others beside it, its divider sets the large view's width. Dragging a view by
+  its title onto another swaps them. **Main** makes a view the large one, **Alone**
+  shows it by itself, **✕** hides it from the panel (its chip in the bar brings it
+  back).
 
-Videos: [opening the panel](docs/media/fullscreen-panel/fullscreen-panel-open.mp4),
+Selections work in every mode as on the page. **Reset** restores the first
+arrangement. The mode and the arrangement are kept per panel for the browser
+session, so the next full screen opens in the last mode. Esc or **Exit full screen**
+returns to the page.
+
+Videos: [side by side](docs/media/fullscreen-panel/fullscreen-side-by-side.mp4),
+[opening the panel](docs/media/fullscreen-panel/fullscreen-panel-open.mp4),
 [arranging it](docs/media/fullscreen-panel/fullscreen-panel-arrange.mp4).
 
 **Guideline for every component.** A new component gets all of this without code of
@@ -677,8 +685,9 @@ its own if it follows these rules:
    the adapter for views in same-origin frames, as Streamlit draws them. A host that
    puts views on one page as Custom Elements ([ADR 0002](docs/adr/0002-host-independent-views.md))
    reuses the first two and only replaces the adapter.
-6. **Check it.** Open the component in full screen, open its panel with at least one
-   linked view, try every layout and a narrow tile, and click through a selection.
+6. **Check it.** Open the component in full screen, try side by side on both sides
+   and with a narrow view, open its panel with at least one linked view, try every
+   layout, and click through a selection in each mode.
 
 ### Quick Reference: Existing Components
 

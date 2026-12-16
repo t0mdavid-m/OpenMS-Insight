@@ -3,9 +3,11 @@
  *
  * Full screen used to put one view's frame in full screen, which shows that
  * view alone. Here the page holding the frames goes full screen instead, and
- * the frames are laid over it as tiles: first the view alone, and on request
- * every view linked to it (its panel), which the viewer can arrange (layout,
- * order by dragging a tile's header, the main tile's width, hiding a tile).
+ * the frames are laid over it as tiles, in one of three view modes: the view
+ * alone; side by side, the view on one part of the screen and the page itself
+ * (without the view) on the other; or every view linked to it (its panel),
+ * which the viewer can arrange (layout, order by dragging a tile's header, the
+ * main tile's width, hiding a tile).
  *
  * Frames are only moved with CSS, never in the DOM: a frame moved in the DOM
  * reloads. This needs the frames to come from the page's own origin, as
@@ -44,11 +46,23 @@ interface Tile {
 
 /** The arrangement kept per panel for the browser session. */
 interface Arrangement {
+  /** How the view is shown: alone, beside the page, or with its linked panel. */
+  mode: ViewMode
   layout: PanelLayout
   order: string[]
   hidden: string[]
   ratio: number
+  /** Share of the width the view takes beside the page. */
+  sideRatio: number
+  /** Which side of the screen the view takes beside the page. */
+  viewSide: 'left' | 'right'
 }
+
+/**
+ * The view modes of full screen: the view alone; the view on one side and the
+ * page, without it, on the other; or the view with every view linked to it.
+ */
+export type ViewMode = 'single' | 'side' | 'panel'
 
 const VIEW_PROPERTY = '__insightView'
 const PANEL_PROPERTY = '__insightPanel'
@@ -139,7 +153,6 @@ export class FramePanel {
   private readonly doc: Document
   private readonly start: ViewInfo
   private tiles: Tile[] = []
-  private mode: 'single' | 'panel' = 'single'
   /** The view shown alone in single mode. */
   private current: string
   private arrangement: Arrangement
@@ -155,7 +168,7 @@ export class FramePanel {
     this.doc = host.document
     this.start = start
     this.current = start.key
-    this.arrangement = { layout: 'focus', order: [], hidden: [], ratio: 0.62 }
+    this.arrangement = this.defaults([])
   }
 
   isOpen(): boolean {
@@ -235,12 +248,17 @@ export class FramePanel {
     }
     const order = (saved.order || []).filter((k) => keys.includes(k))
     keys.forEach((k) => order.includes(k) || order.push(k))
+    const defaults = this.defaults(keys)
     this.arrangement = {
-      layout: PANEL_LAYOUTS.some((l) => l.id === saved.layout) ? (saved.layout as PanelLayout) : this.defaultLayout(),
+      mode: saved.mode === 'side' || saved.mode === 'panel' ? saved.mode : 'single',
+      layout: PANEL_LAYOUTS.some((l) => l.id === saved.layout) ? (saved.layout as PanelLayout) : defaults.layout,
       order,
       hidden: (saved.hidden || []).filter((k) => keys.includes(k)),
-      ratio: clampRatio(saved.ratio ?? 0.62),
+      ratio: clampRatio(saved.ratio ?? defaults.ratio),
+      sideRatio: clampRatio(saved.sideRatio ?? defaults.sideRatio),
+      viewSide: saved.viewSide === 'right' ? 'right' : 'left',
     }
+    if (this.arrangement.mode === 'panel' && this.tiles.length <= 1) this.arrangement.mode = 'single'
   }
 
   private save(): void {
@@ -259,11 +277,14 @@ export class FramePanel {
     return this.arrangement.order.filter((k) => this.tile(k) && !this.arrangement.hidden.includes(k))
   }
 
-  private setMode(mode: 'single' | 'panel', key?: string): void {
+  private get mode(): ViewMode {
+    return this.arrangement.mode
+  }
+
+  private setMode(mode: ViewMode, key?: string): void {
     if (key) this.current = key
     if (mode === 'panel' && this.arrangement.hidden.length === this.tiles.length) this.arrangement.hidden = []
-    this.mode = mode
-    this.render()
+    this.update({ mode })
   }
 
   private update(change: Partial<Arrangement>): void {
@@ -297,8 +318,19 @@ export class FramePanel {
   }
 
   private reset(): void {
-    const keys = this.tiles.map((t) => t.info.key)
-    this.update({ layout: this.defaultLayout(), order: keys, hidden: [], ratio: 0.62 })
+    this.update({ ...this.defaults(this.tiles.map((t) => t.info.key)), mode: this.mode })
+  }
+
+  private defaults(order: string[]): Arrangement {
+    return {
+      mode: 'single',
+      layout: this.defaultLayout(),
+      order,
+      hidden: [],
+      ratio: 0.62,
+      sideRatio: 0.5,
+      viewSide: 'left',
+    }
   }
 
   /** Up to three views fit beside a large one; more share the screen evenly. */
@@ -403,16 +435,35 @@ export class FramePanel {
     }
 
     const panel = this.mode === 'panel' && this.tiles.length > 1
+    const side = this.mode === 'side'
     const keys = panel ? this.visibleKeys() : [this.current]
-    const rects = arrange(keys.length, this.arrangement.layout, area, {
-      gap: GAP,
-      ratio: this.arrangement.ratio,
-    })
+    let rects: Rect[]
+    let page: Rect | null = null
+    if (side) {
+      const [view, rest] = this.sideRects(area)
+      rects = [view]
+      page = rest
+    } else {
+      rects = arrange(keys.length, this.arrangement.layout, area, {
+        gap: GAP,
+        ratio: this.arrangement.ratio,
+      })
+    }
     this.shown = keys.map((key, i) => ({ tile: this.tile(key) as Tile, rect: rects[i] })).filter((s) => s.tile)
 
     // Frames: mark the tiles, place them with a style sheet (Streamlit sets a
     // frame's height on the element as the view grows; the sheet's !important wins)
     const rules: string[] = [this.baseCss()]
+    // Beside the view, the page itself, without the view (its frame is laid
+    // over the screen, so its place on the page closes)
+    if (page) {
+      rules.push(
+        `html.insight-panel-on body{visibility:visible!important;position:fixed!important;` +
+          `left:${page.x}px!important;top:${page.y}px!important;width:${page.width}px!important;` +
+          `height:${page.height}px!important;margin:0!important;overflow:auto!important;` +
+          `outline:1px solid ${this.border()};border-radius:6px;}`,
+      )
+    }
     this.tiles.forEach((tile) => {
       const index = this.shown.findIndex((s) => s.tile === tile)
       if (index < 0) {
@@ -448,7 +499,17 @@ export class FramePanel {
     void this.doc.documentElement.offsetHeight
     this.shown.forEach(({ tile }) => notifyFrame(tile.frame))
 
-    this.drawUi(panel)
+    this.drawUi(panel, side)
+  }
+
+  /** The view's and the page's rectangles in the side-by-side mode. */
+  private sideRects(area: Rect): [Rect, Rect] {
+    const viewWidth = Math.round((area.width - GAP) * this.arrangement.sideRatio)
+    const pageWidth = area.width - GAP - viewWidth
+    const left = this.arrangement.viewSide === 'left'
+    const view = { x: left ? area.x : area.x + pageWidth + GAP, y: area.y, width: viewWidth, height: area.height }
+    const page = { x: left ? area.x + viewWidth + GAP : area.x, y: area.y, width: pageWidth, height: area.height }
+    return [view, page]
   }
 
   private border(): string {
@@ -487,7 +548,7 @@ html.insight-panel-dragging iframe[${TILE_ATTRIBUTE}] { pointer-events: none !im
 `
   }
 
-  private drawUi(panel: boolean): void {
+  private drawUi(panel: boolean, side: boolean): void {
     if (!this.ui) {
       this.ui = this.el('div', 'insight-panel-ui')
       this.ui.dataset.testid = 'insight-panel'
@@ -504,9 +565,18 @@ html.insight-panel-dragging iframe[${TILE_ATTRIBUTE}] { pointer-events: none !im
     const modes = this.el('span', 'ip-group')
     modes.append(
       this.button('This view', 'Show this view alone', () => this.setMode('single'), {
-        pressed: !panel,
+        pressed: !panel && !side,
         testId: 'panel-single',
       }),
+      this.button(
+        'Side by side',
+        'This view on one half, the rest of the page on the other',
+        () => this.setMode('side'),
+        {
+          pressed: side,
+          testId: 'panel-side',
+        },
+      ),
       this.button(
         `Linked panel (${linkedCount})`,
         linkedCount > 1
@@ -517,6 +587,18 @@ html.insight-panel-dragging iframe[${TILE_ATTRIBUTE}] { pointer-events: none !im
       ),
     )
     bar.appendChild(modes)
+    if (side) {
+      const left = this.arrangement.viewSide === 'left'
+      bar.appendChild(
+        this.button(
+          '⇄ Swap sides',
+          `Put the view on the ${left ? 'right' : 'left'}`,
+          () => this.update({ viewSide: left ? 'right' : 'left' }),
+          { testId: 'panel-swap-sides' },
+        ),
+      )
+      bar.appendChild(this.el('span', 'ip-hint', 'Drag the divider to resize'))
+    }
     if (panel) {
       const layouts = this.el('span', 'ip-group')
       for (const layout of PANEL_LAYOUTS) {
@@ -538,11 +620,23 @@ html.insight-panel-dragging iframe[${TILE_ATTRIBUTE}] { pointer-events: none !im
       bar.appendChild(this.el('span', 'ip-hint', 'Drag a title to swap views'))
     }
     bar.appendChild(this.el('span', 'ip-spacer'))
-    if (panel) bar.appendChild(this.button('Reset', 'Back to the first arrangement', () => this.reset()))
+    if (panel || side) bar.appendChild(this.button('Reset', 'Back to the first arrangement', () => this.reset()))
     bar.appendChild(
       this.button('✕ Exit full screen', 'Exit full screen (Esc)', () => this.close(), { testId: 'panel-exit' }),
     )
     ui.appendChild(bar)
+
+    // The divider between the view and the page sets the view's width
+    if (side) {
+      const [view, page] = this.sideRects({
+        x: MARGIN,
+        y: BAR_HEIGHT,
+        width: this.host.innerWidth - 2 * MARGIN,
+        height: this.host.innerHeight - BAR_HEIGHT - MARGIN,
+      })
+      const leftRect = view.x < page.x ? view : page
+      ui.appendChild(this.gutter(leftRect, 'side'))
+    }
 
     if (!panel) return
 
@@ -569,18 +663,23 @@ html.insight-panel-dragging iframe[${TILE_ATTRIBUTE}] { pointer-events: none !im
 
     // The focus layout's divider sets the main view's width
     if (this.arrangement.layout === 'focus' && this.shown.length > 1) {
-      const main = this.shown[0].rect
-      const gutter = this.el('div', 'ip-gutter')
-      gutter.title = 'Drag to change the width of the large view'
-      gutter.dataset.testid = 'panel-gutter'
-      Object.assign(gutter.style, {
-        left: `${main.x + main.width}px`,
-        top: `${main.y}px`,
-        height: `${main.height}px`,
-      })
-      gutter.addEventListener('pointerdown', (event) => this.startResize(event, gutter))
-      ui.appendChild(gutter)
+      ui.appendChild(this.gutter(this.shown[0].rect, 'focus'))
     }
+  }
+
+  /** A divider at the right edge of `rect`, dragged to resize. */
+  private gutter(rect: Rect, kind: 'focus' | 'side'): HTMLElement {
+    const gutter = this.el('div', 'ip-gutter')
+    gutter.title =
+      kind === 'side' ? 'Drag to change the width of the view' : 'Drag to change the width of the large view'
+    gutter.dataset.testid = kind === 'side' ? 'panel-side-gutter' : 'panel-gutter'
+    Object.assign(gutter.style, {
+      left: `${rect.x + rect.width}px`,
+      top: `${rect.y}px`,
+      height: `${rect.height}px`,
+    })
+    gutter.addEventListener('pointerdown', (event) => this.startResize(event, gutter, kind))
+    return gutter
   }
 
   private startDrag(event: PointerEvent, header: HTMLElement, tile: Tile): void {
@@ -628,7 +727,7 @@ html.insight-panel-dragging iframe[${TILE_ATTRIBUTE}] { pointer-events: none !im
     header.addEventListener('pointercancel', end)
   }
 
-  private startResize(event: PointerEvent, gutter: HTMLElement): void {
+  private startResize(event: PointerEvent, gutter: HTMLElement, kind: 'focus' | 'side'): void {
     if (event.button !== 0) return
     event.preventDefault()
     gutter.setPointerCapture(event.pointerId)
@@ -636,16 +735,19 @@ html.insight-panel-dragging iframe[${TILE_ATTRIBUTE}] { pointer-events: none !im
     this.doc.documentElement.classList.add('insight-panel-dragging')
     const areaX = MARGIN
     const areaWidth = this.host.innerWidth - 2 * MARGIN
+    // Share of the width left of the divider
+    let leftShare = clampRatio((parseFloat(gutter.style.left) - areaX) / (areaWidth - GAP))
     const move = (e: PointerEvent): void => {
-      this.arrangement.ratio = clampRatio((e.clientX - areaX) / (areaWidth - GAP))
-      gutter.style.left = `${areaX + Math.round((areaWidth - GAP) * this.arrangement.ratio)}px`
+      leftShare = clampRatio((e.clientX - areaX) / (areaWidth - GAP))
+      gutter.style.left = `${areaX + Math.round((areaWidth - GAP) * leftShare)}px`
     }
     const end = (): void => {
       gutter.removeEventListener('pointermove', move)
       gutter.removeEventListener('pointerup', end)
       gutter.removeEventListener('pointercancel', end)
       this.doc.documentElement.classList.remove('insight-panel-dragging')
-      this.update({ ratio: this.arrangement.ratio })
+      if (kind === 'focus') this.update({ ratio: leftShare })
+      else this.update({ sideRatio: this.arrangement.viewSide === 'left' ? leftShare : 1 - leftShare })
     }
     gutter.addEventListener('pointermove', move)
     gutter.addEventListener('pointerup', end)
