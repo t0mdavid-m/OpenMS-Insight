@@ -673,6 +673,8 @@ export interface FragmentMatches {
 export interface ProteinStructureViewComponentArgs extends BaseComponentArgs, ImageExportArgs {
   componentType: 'ProteinStructureView'
   title?: string
+  /** Grow the viewer to end with the tallest column of the row (default true) */
+  fillRow?: boolean
   /** Identifier holding the selected residue (0-based position in the sequence) */
   aaIdentifier?: string | null
   /** Fragment ion types (or fragmentation method) and tolerance to match with */
@@ -760,6 +762,8 @@ export interface OligomerTableComponentArgs extends BaseComponentArgs {
   componentType: 'OligomerTable'
   title?: string | null
   settingsLabel?: string | null
+  /** Grow to end with the tallest column of the row (default true) */
+  fillRow?: boolean
   actions?: boolean
 }
 

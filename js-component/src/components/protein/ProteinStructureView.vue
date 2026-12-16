@@ -74,7 +74,7 @@
       </div>
     </div>
 
-    <div class="structure-container" :style="{ height: `${args.viewerHeight ?? 480}px` }">
+    <div class="structure-container" :style="{ height: `${(args.viewerHeight ?? 480) + rowFill}px` }">
       <div ref="viewer" class="structure-viewer" :class="{ 'structure-hidden': !loaded }"></div>
       <div v-if="!loaded" class="structure-placeholder">
         <v-alert :type="placeholderType" variant="tonal" density="comfortable" max-width="560">
@@ -116,6 +116,7 @@ import FullscreenButton from '@/components/FullscreenButton.vue'
 import { Streamlit, type Theme } from 'streamlit-component-lib'
 import { useStreamlitDataStore } from '@/stores/streamlit-data'
 import { useSelectionStore } from '@/stores/selection'
+import { publishRowFill, rowFillExtra, watchRow } from '@/utils/rowFill'
 import type { ProteinStructureViewComponentArgs } from '@/types/component'
 import { type ImageFormat, convertRaster, downloadTitle, imageFileName, imageFormatOf, saveImage } from '@/utils/imageExport'
 import { type ScriptInput, chimeraxScript, objectName, pymolScript } from './structure-script'
@@ -191,6 +192,9 @@ export default defineComponent({
       viewerPromise: undefined as Promise<Viewer> | undefined,
       model: undefined as Model | undefined,
       viewerResizeObserver: undefined as ResizeObserver | undefined,
+      // Pixels the viewer grows by so the card ends with the tallest column of its row
+      rowFill: 0,
+      stopWatchingRow: undefined as (() => void) | undefined,
       mapping: undefined as ChainMapping | undefined,
       // Every chain that is a copy of the protein, the mapped one first
       copies: [] as ChainMapping[],
@@ -373,13 +377,26 @@ export default defineComponent({
     this.loadStructure()
     this.resizeObserver = new ResizeObserver(() => Streamlit.setFrameHeight())
     this.resizeObserver.observe(document.body)
+    if (this.args.fillRow !== false) {
+      publishRowFill(0)
+      this.stopWatchingRow = watchRow(() => this.updateRowFill())
+    }
   },
   beforeUnmount() {
+    this.stopWatchingRow?.()
     this.resizeObserver?.disconnect()
     this.viewerResizeObserver?.disconnect()
     this.viewer?.clear()
   },
   methods: {
+    /** Grow the viewer so the card ends where the tallest column of its row ends. */
+    updateRowFill(): void {
+      publishRowFill(this.rowFill)
+      const extra = rowFillExtra()
+      if (Math.abs(extra - this.rowFill) < 2) return
+      this.rowFill = extra
+      publishRowFill(extra)
+    },
     ensureViewer(): Promise<Viewer> {
       // One promise, so updates that arrive while 3Dmol loads share one viewer
       // (two viewers stack their canvases and the stale one stays visible)

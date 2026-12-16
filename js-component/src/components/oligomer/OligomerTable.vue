@@ -251,6 +251,7 @@
       </table>
       </div>
     </template>
+    <div v-if="rowFill" class="row-fill" :style="{ height: `${rowFill}px` }" />
   </v-sheet>
 </template>
 
@@ -259,6 +260,7 @@ import { defineComponent, type PropType } from 'vue'
 import { Streamlit, type Theme } from 'streamlit-component-lib'
 import { useStreamlitDataStore } from '@/stores/streamlit-data'
 import type { OligomerTableComponentArgs } from '@/types/component'
+import { publishRowFill, rowFillExtra, watchRow } from '@/utils/rowFill'
 import {
   chanceText,
   compositionText,
@@ -308,6 +310,9 @@ export default defineComponent({
       tab: null as string | null,
       signature: '',
       resizeObserver: undefined as ResizeObserver | undefined,
+      // Pixels added below the rows so the card ends with the tallest column of its row
+      rowFill: 0,
+      stopWatchingRow: undefined as (() => void) | undefined,
     }
   },
   computed: {
@@ -388,8 +393,13 @@ export default defineComponent({
     })
     this.resizeObserver.observe(el)
     document.addEventListener('click', this.closeMenu)
+    if (this.args.fillRow !== false) {
+      publishRowFill(0)
+      this.stopWatchingRow = watchRow(() => this.updateRowFill())
+    }
   },
   beforeUnmount() {
+    this.stopWatchingRow?.()
     this.resizeObserver?.disconnect()
     document.removeEventListener('click', this.closeMenu)
   },
@@ -398,6 +408,14 @@ export default defineComponent({
     signed,
     chanceText,
     compositionText,
+    /** Grow the card so it ends where the tallest column of its row ends. */
+    updateRowFill(): void {
+      publishRowFill(this.rowFill)
+      const extra = rowFillExtra()
+      if (Math.abs(extra - this.rowFill) < 2) return
+      this.rowFill = extra
+      publishRowFill(extra)
+    },
     send(action: Record<string, unknown>) {
       this.streamlitDataStore.sendEvent({ type: 'oligomer', ...action })
     },
