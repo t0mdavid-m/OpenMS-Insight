@@ -661,11 +661,38 @@ export interface DeconvolvedSpectrumComponentArgs
   } | null
   /** Isolation window shaded in the m/z views */
   isolationWindow?: { lower: number; upper: number; target?: number } | null
+  /** Groups of raw peaks coloured and labelled in the m/z views (set_peak_groups) */
+  peakGroups?: PeakGroup[] | null
+  /** Swatches drawn above the plot, one per colour the peak groups use */
+  peakGroupLegend?: { label: string; color: string }[] | null
+  /** Selection identifier a click on a peak group sets to the group's id */
+  peakGroupIdentifier?: string | null
+  /** Colour of the selected group in place of its own; the others are then not dimmed */
+  peakGroupSelectedColor?: string | null
   /** Identifier a ProteinSequenceView writes its matched fragment ions to */
   fragmentMatchesIdentifier?: string | null
   /** Data column whose value tells this spectrum apart (FragmentMatches.spectrum) */
   spectrumKeyColumn?: string | null
   height?: number
+}
+
+/** Raw peaks that belong together (the charge states of one mass), drawn in one colour. */
+export interface PeakGroup {
+  /** m/z of the peaks; each is matched to the nearest drawn peak within 10 ppm */
+  mzs: number[]
+  /** Charge of each peak, written above it */
+  charges?: number[] | null
+  /** Text above the tallest peak of the group */
+  label: string
+  color: string
+  /** Read-out of the group's peaks */
+  hover?: string | null
+  /** Picture (an image URL, a data: URI too) above the label */
+  image?: string | null
+  /** Peak that carries the label and picture while in view, else the tallest */
+  anchorMz?: number | null
+  /** Value a click on the group writes to peakGroupIdentifier */
+  id?: string | number | null
 }
 
 /** A fragment ion matched by a ProteinSequenceView, for spectra to mark. */
@@ -708,6 +735,8 @@ export interface FragmentMatches {
 export interface ProteinStructureViewComponentArgs extends BaseComponentArgs, ImageExportArgs {
   componentType: 'ProteinStructureView'
   title?: string
+  /** Grow the viewer to end with the tallest column of the row (default true) */
+  fillRow?: boolean
   /** Identifier holding the selected residue (0-based position in the sequence) */
   aaIdentifier?: string | null
   /** Fragment ion types (or fragmentation method) and tolerance to match with */
@@ -787,6 +816,18 @@ export interface ProteinSequenceViewComponentArgs extends BaseComponentArgs, Ima
 /**
  * Union type for all component arguments.
  */
+/**
+ * OligomerTable component arguments.
+ */
+export interface OligomerTableComponentArgs extends BaseComponentArgs {
+  componentType: 'OligomerTable'
+  title?: string | null
+  settingsLabel?: string | null
+  /** Grow to end with the tallest column of the row (default true) */
+  fillRow?: boolean
+  actions?: boolean
+}
+
 export type ComponentArgs =
   | TableComponentArgs
   | LinePlotComponentArgs
@@ -801,6 +842,7 @@ export type ComponentArgs =
   | DeconvolvedSpectrumComponentArgs
   | ProteinSequenceViewComponentArgs
   | ProteinStructureViewComponentArgs
+  | OligomerTableComponentArgs
 
 /**
  * Component layout entry.

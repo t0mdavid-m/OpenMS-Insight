@@ -58,6 +58,7 @@ const PlotlyDeconvolvedSpectrum = defineAsyncComponent(() => import('./component
 const SequenceView = defineAsyncComponent(() => import('./components/sequence/SequenceView.vue'))
 const ProteinSequenceView = defineAsyncComponent(() => import('./components/protein/ProteinSequenceView.vue'))
 const ProteinStructureView = defineAsyncComponent(() => import('./components/protein/ProteinStructureView.vue'))
+const OligomerTable = defineAsyncComponent(() => import('./components/oligomer/OligomerTable.vue'))
 
 export default defineComponent({
   name: 'App',
@@ -76,6 +77,7 @@ export default defineComponent({
     SequenceView,
     ProteinSequenceView,
     ProteinStructureView,
+    OligomerTable,
   },
   setup() {
     const streamlitDataStore = useStreamlitDataStore()
@@ -362,6 +364,8 @@ export default defineComponent({
           return ProteinSequenceView
         case 'ProteinStructureView':
           return ProteinStructureView
+        case 'OligomerTable':
+          return OligomerTable
         default:
           console.warn(`Unknown component type: ${componentType}`)
           return null

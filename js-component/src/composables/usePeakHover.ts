@@ -312,7 +312,7 @@ export function usePeakHover() {
     const [xs, ys] = formatHoverValues(x[index], y[index])
     const lines = [`${xName} ${xs}`, `${yName} ${ys}`]
     const note = extra?.(index)
-    if (note) lines.push(note)
+    if (note) lines.push(...note.split('\n'))
     // Keep the dot inside the plot area for peaks beyond the visible y range
     const plotTop = rect.top - (container?.getBoundingClientRect().top ?? rect.top) + size.t
     const width = container?.clientWidth ?? rect.width

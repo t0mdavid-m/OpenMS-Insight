@@ -57,6 +57,14 @@ import { useXNavigation } from '@/composables/useXNavigation'
 import { canvasTextWidth, useTopPeakLabels } from '@/composables/useTopPeakLabels'
 import { useZoomState } from '@/composables/useZoomState'
 import { MEASURE_CHARGES, pointsKey } from '@/utils/measure'
+import {
+  groupAtPeak,
+  matchPeakGroups,
+  peakGroupId,
+  spacedLabels,
+  stackLabels,
+  type MatchedPeakGroup,
+} from '@/utils/peakGroups'
 import MeasureHint from './MeasureHint.vue'
 import { plotPointPosition, usePeakLabels } from '@/composables/usePeakLabels'
 import PeakLabelEditor from './PeakLabelEditor.vue'
@@ -568,6 +576,226 @@ export default defineComponent({
         },
       ]
     },
+    peakGroupsJson(): string {
+      return JSON.stringify([this.args.peakGroups ?? null, this.args.peakGroupLegend ?? null])
+    },
+    /** The peak groups and their drawn peaks, in the m/z views only */
+    matchedPeakGroups(): MatchedPeakGroup[] {
+      const groups = this.args.peakGroups
+      if (!groups || groups.length === 0 || !this.isMzMode || !this.annotationsVisible) return []
+      return matchPeakGroups(groups, this.xColumnValues)
+    },
+    /** The id of the selected peak group (peakGroupIdentifier) */
+    selectedPeakGroupId(): string | number | null {
+      const identifier = this.args.peakGroupIdentifier
+      if (!identifier) return null
+      const value = this.selectionStore.$state[identifier]
+      return typeof value === 'string' || typeof value === 'number' ? value : null
+    },
+    selectedPeakGroup(): MatchedPeakGroup | undefined {
+      const id = this.selectedPeakGroupId
+      if (id === null) return undefined
+      return this.matchedPeakGroups.find((matched) => peakGroupId(matched) === id)
+    },
+    /** Index of the group whose colour each drawn peak takes: the first, or the selected one */
+    peakGroupPos(): (number | undefined)[] {
+      const pos: (number | undefined)[] = []
+      for (const matched of this.matchedPeakGroups) {
+        matched.peaks.forEach((peak, k) => {
+          if (matched.own[k]) pos[peak] = matched.index
+        })
+      }
+      const selected = this.selectedPeakGroup
+      if (selected) for (const peak of selected.peaks) pos[peak] = selected.index
+      return pos
+    },
+    peakGroupTraces(): Plotly.Data[] {
+      const buckets = this.plotData as Record<string, number[]>
+      return this.matchedPeakGroups
+        .filter((matched) => (buckets[`group${matched.index}_x`] ?? []).length > 0)
+        .map(
+          (matched) =>
+            ({
+              x: buckets[`group${matched.index}_x`],
+              y: buckets[`group${matched.index}_y`],
+              mode: 'lines',
+              type: 'scatter',
+              line: { color: this.peakGroupColor(matched), width: matched === this.selectedPeakGroup ? 4 : 2.5 },
+              opacity: this.peakGroupOpacity(matched),
+              hoverinfo: 'none',
+            }) as Plotly.Data,
+        )
+    },
+    /**
+     * Above one peak of each group its label, and above that its picture:
+     * the group's anchor peak while in view, else its tallest peak no earlier
+     * group has, else its tallest peak. A label that would overlap another is
+     * lifted above it, with a dotted line down to its peak. Above every other
+     * peak its charge. With a selected group, it is placed first and framed,
+     * the others are dimmed.
+     */
+    peakGroupOverlay(): {
+      annotations: Partial<Plotly.Annotations>[]
+      images: Partial<Plotly.Image>[]
+      shapes: Partial<Plotly.Shape>[]
+    } {
+      const groups = this.matchedPeakGroups
+      if (groups.length === 0) return { annotations: [], images: [], shapes: [] }
+      const [x0, x1] = this.xRange
+      const [, yTop] = this.yRange
+      const pixelsPerX = this.xAxisPixelLength() / Math.max(x1 - x0, 1e-9)
+      const plotHeight = Math.max((this.args.height || 400) - TOOLBAR_HEIGHT - 160, 80)
+      const yPerPixel = yTop / plotHeight
+      const mzs = this.xColumnValues
+      const intensities = this.yColumnValues
+      const inView = (peak: number) => mzs[peak] > x0 && mzs[peak] < x1
+      const tallest = (peaks: number[]) => peaks.reduce((a, b) => (intensities[b] > intensities[a] ? b : a))
+      const selected = this.selectedPeakGroup
+      const dim = (matched: MatchedPeakGroup) => this.peakGroupOpacity(matched)
+      type Head = { x: number; y: number; matched: MatchedPeakGroup; peak: number; text: string }
+      const heads: Head[] = []
+      const charges: { x: number; y: number; text: string; color: string; opacity: number }[] = []
+      for (const matched of groups) {
+        const visible = matched.peaks.filter(inView)
+        if (visible.length === 0) continue
+        const own = visible.filter((peak) => matched.own[matched.peaks.indexOf(peak)])
+        const top =
+          matched.anchor !== undefined && inView(matched.anchor)
+            ? matched.anchor
+            : tallest(own.length > 0 ? own : visible)
+        const charge = matched.charges[matched.peaks.indexOf(top)]
+        heads.push({
+          x: mzs[top],
+          y: intensities[top],
+          matched,
+          peak: top,
+          text: charge === undefined ? matched.group.label : `${matched.group.label} (${charge}+)`,
+        })
+        matched.peaks.forEach((peak, k) => {
+          const z = matched.charges[k]
+          if (peak === top || z === undefined || !inView(peak)) return
+          // A shared peak is labelled by the group whose colour it has
+          if (this.peakGroupPos[peak] !== matched.index) return
+          charges.push({
+            x: mzs[peak],
+            y: intensities[peak],
+            text: `${z}+`,
+            color: this.peakGroupColor(matched),
+            opacity: dim(matched),
+          })
+        })
+      }
+      const imageWidth = 40
+      const labelHeight = 20
+      // The selected group first, then by height of the peak, then in the order given
+      heads.sort(
+        (a, b) =>
+          Number(b.matched === selected) - Number(a.matched === selected) ||
+          b.y - a.y ||
+          a.matched.index - b.matched.index,
+      )
+      const bottoms = stackLabels(
+        heads.map((head) => ({
+          x: head.x * pixelsPerX,
+          bottom: head.y / yPerPixel + 3,
+          width: Math.max(canvasTextWidth(head.text, 12) + 8, head.matched.group.image ? imageWidth : 0),
+          height: labelHeight + (head.matched.group.image ? imageWidth : 0),
+        })),
+        yTop / yPerPixel,
+      )
+      const keptHeads = heads
+        .map((head, k) => ({ ...head, bottom: bottoms[k] }))
+        .filter((head): head is Head & { bottom: number } => head.bottom !== undefined)
+      const keptCharges = spacedLabels(charges, pixelsPerX, (label) => canvasTextWidth(label.text, 10) + 4).filter(
+        (label) => keptHeads.every((head) => Math.abs(head.x - label.x) * pixelsPerX > 40),
+      )
+      const background = this.theme?.backgroundColor || 'white'
+      const annotations: Partial<Plotly.Annotations>[] = [
+        ...keptHeads.map((head) => ({
+          x: head.x,
+          y: head.bottom * yPerPixel,
+          xref: 'x' as const,
+          yref: 'y' as const,
+          yanchor: 'bottom' as const,
+          text: `<b>${head.text}</b>`,
+          showarrow: false,
+          bgcolor: background,
+          borderpad: 1,
+          bordercolor: head.matched === selected ? this.peakGroupColor(head.matched) : undefined,
+          borderwidth: head.matched === selected ? 1.5 : 0,
+          opacity: dim(head.matched),
+          font: { size: 12, color: this.peakGroupColor(head.matched) },
+          captureevents: !!this.args.peakGroupIdentifier,
+          name: `peakgroup:${head.matched.index}`,
+        })),
+        ...keptCharges.map((label) => ({
+          x: label.x,
+          y: label.y,
+          xref: 'x' as const,
+          yref: 'y' as const,
+          yanchor: 'bottom' as const,
+          yshift: 2,
+          text: label.text,
+          showarrow: false,
+          opacity: label.opacity,
+          font: { size: 10, color: label.color },
+        })),
+      ]
+      // A label lifted off its peak gets a dotted line down to it
+      const shapes: Partial<Plotly.Shape>[] = keptHeads
+        .filter((head) => head.bottom > head.y / yPerPixel + 6)
+        .map((head) => ({
+          type: 'line' as const,
+          xref: 'x' as const,
+          yref: 'y' as const,
+          x0: head.x,
+          x1: head.x,
+          y0: head.y + 2 * yPerPixel,
+          y1: head.bottom * yPerPixel,
+          opacity: dim(head.matched),
+          line: { color: this.peakGroupColor(head.matched), width: 1, dash: 'dot' as const },
+        }))
+      // The picture sits on the label
+      const images: Partial<Plotly.Image>[] = keptHeads
+        .filter((head) => head.matched.group.image)
+        .map((head) => ({
+          source: head.matched.group.image as string,
+          xref: 'x' as const,
+          yref: 'y' as const,
+          x: head.x,
+          y: (head.bottom + labelHeight) * yPerPixel,
+          sizex: imageWidth / pixelsPerX,
+          sizey: imageWidth * yPerPixel,
+          xanchor: 'center' as const,
+          yanchor: 'bottom' as const,
+          sizing: 'contain' as const,
+          opacity: dim(head.matched),
+          layer: 'above' as const,
+        }))
+      return { annotations, images, shapes }
+    },
+    /** One swatch per colour the groups use, above the plot on the right */
+    peakGroupLegendAnnotations(): Partial<Plotly.Annotations>[] {
+      const legend = this.args.peakGroupLegend
+      if (!legend || legend.length === 0 || this.matchedPeakGroups.length === 0) return []
+      const text = legend
+        .map((entry) => `<span style="color:${entry.color}">■</span> ${entry.label}`)
+        .join('&nbsp;&nbsp;&nbsp;')
+      return [
+        {
+          x: 1,
+          y: 1,
+          xref: 'paper',
+          yref: 'paper',
+          xanchor: 'right',
+          yanchor: 'bottom',
+          yshift: 18,
+          text,
+          showarrow: false,
+          font: { size: 11, color: this.theme?.textColor },
+        },
+      ]
+    },
     ladderKey(): unknown {
       return this.args.ladder ? this.args.ladder.key ?? JSON.stringify(this.args.ladder.masses) : null
     },
@@ -697,6 +925,12 @@ export default defineComponent({
       const mask = this.isMzMode ? this.highlightedMzPos : this.highlightedMassPos
       const selectedPositions = this.selectedStepPositions
       const fragmentKinds = this.fragmentKindPos
+      const groupOf = this.peakGroupPos
+      const buckets = result as Record<string, number[]>
+      for (const matched of this.matchedPeakGroups) {
+        buckets[`group${matched.index}_x`] = []
+        buckets[`group${matched.index}_y`] = []
+      }
       for (let i = 0; i < this.xValues.length; i++) {
         const peak = Math.floor(i / 3)
         const posHighlight = mask[peak]
@@ -711,6 +945,9 @@ export default defineComponent({
         } else if (fragmentKind !== undefined) {
           result[`${fragmentKind}_x`].push(this.xValues[i])
           result[`${fragmentKind}_y`].push(this.yValues[i])
+        } else if (groupOf[peak] !== undefined) {
+          buckets[`group${groupOf[peak]}_x`].push(this.xValues[i])
+          buckets[`group${groupOf[peak]}_y`].push(this.yValues[i])
         } else {
           result.unhighlighted_x.push(this.xValues[i])
           result.unhighlighted_y.push(this.yValues[i])
@@ -970,6 +1207,7 @@ export default defineComponent({
           hoverinfo: 'none',
         } as Plotly.Data,
         ...this.fragmentTraces,
+        ...this.peakGroupTraces,
         {
           x: this.plotData.highlighted_x,
           y: this.plotData.highlighted_y,
@@ -1085,12 +1323,16 @@ export default defineComponent({
         },
         shapes: [
           ...this.isolationWindowShapes,
+          ...this.peakGroupOverlay.shapes,
           ...this.annotationData.shapes,
           ...this.markerLayer.shapes,
           ...this.measureOverlay.shapes,
         ],
+        images: this.peakGroupOverlay.images,
         annotations: [
           ...this.isolationWindowAnnotations,
+          ...this.peakGroupOverlay.annotations,
+          ...this.peakGroupLegendAnnotations,
           ...this.fragmentLabelAnnotations,
           ...this.annotationData.annotations,
           ...this.markerLayer.annotations,
@@ -1273,6 +1515,12 @@ export default defineComponent({
     isolationWindowJson() {
       this.requestGraph()
     },
+    peakGroupsJson() {
+      this.requestGraph()
+    },
+    selectedPeakGroupId() {
+      this.requestGraph()
+    },
     // By value: the selection store gets a new object on every rerun
     fragmentMatchesJson() {
       this.requestGraph()
@@ -1299,6 +1547,17 @@ export default defineComponent({
     this.requestGraph()
   },
   methods: {
+    /** A peak group's colour: the selected colour while it is selected, else its own */
+    peakGroupColor(matched: MatchedPeakGroup): string {
+      const selectedColor = this.args.peakGroupSelectedColor
+      return selectedColor && matched === this.selectedPeakGroup ? selectedColor : matched.group.color
+    },
+    /** Other groups are dimmed while one is selected, unless the selected one has a colour of its own */
+    peakGroupOpacity(matched: MatchedPeakGroup): number {
+      const selected = this.selectedPeakGroup
+      if (!selected || matched === selected || this.args.peakGroupSelectedColor) return 1
+      return 0.4
+    },
     /** Show a zoom set from outside; false if none came. */
     applyIncomingZoom(): boolean {
       const incoming = this.zoom.incoming()
@@ -1496,7 +1755,9 @@ export default defineComponent({
         if (xval <= xRange[0] || xval >= xRange[1]) continue
         if (yval > max) max = yval
       }
-      return max === 0 ? [0, 1] : [0, max * 1.8]
+      // Room for the labels and pictures of peak groups, stacked when they overlap
+      const headroom = this.matchedPeakGroups.some((matched) => matched.group.image) ? 2.6 : 1.8
+      return max === 0 ? [0, 1] : [0, max * headroom]
     },
     setSelectedMass(index: number | undefined): void {
       const identifier = this.args.massIdentifier
@@ -1517,6 +1778,27 @@ export default defineComponent({
       this.requestGraph()
     },
     /** The fragment ions marked at a drawn mass or peak, for the read-out. */
+    /** The group a drawn peak belongs to, for the read-out. */
+    peakGroupHover(index: number): string | undefined {
+      const lines = this.matchedPeakGroups
+        .filter((matched) => matched.peaks.includes(index))
+        .map((matched) => {
+          const charge = matched.charges[matched.peaks.indexOf(index)]
+          const text = matched.group.hover || matched.group.label
+          return charge === undefined ? text : `${text} · ${charge}+`
+        })
+      if (lines.length === 0) return undefined
+      if (this.args.peakGroupIdentifier) lines.push(lines.length > 1 ? 'Click to step through them' : 'Click to select')
+      return lines.join('\n')
+    },
+    /** Select a group (null clears it) */
+    selectPeakGroup(matched: MatchedPeakGroup | null): void {
+      const identifier = this.args.peakGroupIdentifier
+      if (!identifier) return
+      const next = matched ? peakGroupId(matched) : null
+      if (this.selectionStore.$state[identifier] === next) return
+      this.selectionStore.updateSelection(identifier, next)
+    },
     ionNames(index: number): string | undefined {
       const marks = this.fragmentMarks
       if (!marks || this.fragmentKindPos[index] === undefined) return undefined
@@ -1599,6 +1881,16 @@ export default defineComponent({
         }
         this.measure.pick({ x: xs[nearest], y: ys[nearest] }, this.measureSpec)
         return
+      }
+      // A click on a peak of a group selects the group
+      if (this.args.peakGroupIdentifier && this.matchedPeakGroups.length > 0) {
+        const x = eventData.points?.[0]?.x
+        const peak = typeof x === 'number' ? this.xColumnValues.indexOf(x) : -1
+        const next = peak >= 0 ? groupAtPeak(this.matchedPeakGroups, peak, this.selectedPeakGroupId) : undefined
+        if (next !== undefined) {
+          this.selectPeakGroup(next)
+          return
+        }
       }
       if (!eventData.points || eventData.points.length === 0 || !this.args.massIdentifier) return
       const x = eventData.points[0].x
@@ -1697,6 +1989,15 @@ export default defineComponent({
         scrollZoom: false,
       })) as unknown as { on: (event: string, handler: (data: never) => void) => void }
       plot.on('plotly_relayout', (eventData: Record<string, unknown>) => this.onRelayout(eventData))
+      // A click on a group's label selects it, a click on the selected one clears it
+      plot.on('plotly_clickannotation', (eventData: { annotation?: { name?: string } }) => {
+        const name = eventData.annotation?.name ?? ''
+        if (!name.startsWith('peakgroup:')) return
+        ;(element as HTMLElement & { _plotlyClickAt?: number })._plotlyClickAt = performance.now()
+        const index = Number(name.slice('peakgroup:'.length))
+        const matched = this.matchedPeakGroups.find((m) => m.index === index)
+        if (matched) this.selectPeakGroup(matched === this.selectedPeakGroup ? null : matched)
+      })
       plot.on('plotly_click', (eventData: { points?: Array<{ x: number }>; event?: MouseEvent }) => {
         ;(element as HTMLElement & { _plotlyClickAt?: number })._plotlyClickAt = performance.now()
         this.onPlotClick(eventData)
@@ -1704,7 +2005,7 @@ export default defineComponent({
       this.hover.bind(element, element.parentElement, () => ({
         x: this.xColumnValues,
         y: this.yColumnValues,
-        extra: (i) => this.ionNames(i),
+        extra: (i) => this.ionNames(i) ?? this.peakGroupHover(i),
         xName: this.isMzMode ? 'm/z' : 'Mass',
         yName: 'Intensity',
       }))

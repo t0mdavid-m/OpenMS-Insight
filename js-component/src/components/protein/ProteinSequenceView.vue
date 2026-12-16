@@ -1291,9 +1291,10 @@ export default defineComponent({
     modifications(): ModificationData[] {
       return this.entry?.modifications ?? []
     },
-    // null/undefined: no annotated fragments -> fragments are matched here
+    // null/undefined or empty: no annotated fragments -> fragments are matched here
     annotatedFragments(): AnnotatedFragment[] | undefined {
-      return this.entry?.annotated_fragments ?? undefined
+      const fragments = this.entry?.annotated_fragments
+      return fragments && fragments.length > 0 ? fragments : undefined
     },
     usesAnnotator(): boolean {
       return this.annotatedFragments !== undefined

@@ -261,7 +261,8 @@ export function fragmentSites(
   const internalEnds = new Set<number>()
   const internalPieces: [number, number][] = []
   const sites = { nTerminal, cTerminal, ionTypes: ionsAt, internalPieces, internalEnds, internalCount: 0 }
-  if (Array.isArray(entry.annotated_fragments)) {
+  // An empty list says nothing was annotated: match masses as without one
+  if (Array.isArray(entry.annotated_fragments) && entry.annotated_fragments.length > 0) {
     // Fragments annotated on the raw spectrum by an external tool
     const internal = new Set<string>()
     entry.annotated_fragments.forEach((f) => {
@@ -344,4 +345,19 @@ export const ION_COLORS: { types: string[]; label: string; color: string }[] = [
 export function ionColor(types: Set<string> | undefined): string | undefined {
   if (types === undefined) return undefined
   return ION_COLORS.find((c) => c.types.some((t) => types.has(t)))?.color
+}
+
+// mmCIF allows a quote inside an unquoted value (atom names such as O5', C1'), but 3Dmol's reader
+// starts a quoted string there and fails; quote such values
+export function quotePrimedValues(cif: string): string {
+  if (!/^(ATOM|HETATM)\s.*\S'/m.test(cif)) return cif
+  return cif
+    .split('\n')
+    .map((line) => {
+      if (!/^(ATOM|HETATM)\s/.test(line) || !line.includes("'")) return line
+      const values = line.split(/(\s+)/)
+      if (values.some((v) => v.startsWith("'") || v.startsWith('"'))) return line
+      return values.map((v) => (v.includes("'") && !v.includes('"') ? `"${v}"` : v)).join('')
+    })
+    .join('\n')
 }

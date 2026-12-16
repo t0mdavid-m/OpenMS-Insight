@@ -74,7 +74,7 @@
       </div>
     </div>
 
-    <div class="structure-container" :style="{ height: `${args.viewerHeight ?? 480}px` }">
+    <div class="structure-container" :style="{ height: `${(args.viewerHeight ?? 480) + rowFill}px` }">
       <div ref="viewer" class="structure-viewer" :class="{ 'structure-hidden': !loaded }"></div>
       <div v-if="!loaded" class="structure-placeholder">
         <v-alert :type="placeholderType" variant="tonal" density="comfortable" max-width="560">
@@ -104,7 +104,7 @@
           <a :href="structure.url" target="_blank" rel="noopener">{{ sourceLabel }}</a>
         </template>
         <template v-else>{{ sourceLabel }}</template>
-        {{ sourceLabel ? '·' : '' }} {{ mappingLabel }}
+        {{ sourceLabel ? '·' : '' }} {{ mappingLabel }}{{ partnerLabel }}
       </div>
     </div>
   </v-sheet>
@@ -116,6 +116,7 @@ import FullscreenButton from '@/components/FullscreenButton.vue'
 import { Streamlit, type Theme } from 'streamlit-component-lib'
 import { useStreamlitDataStore } from '@/stores/streamlit-data'
 import { useSelectionStore } from '@/stores/selection'
+import { publishRowFill, rowFillExtra, watchRow } from '@/utils/rowFill'
 import type { ProteinStructureViewComponentArgs } from '@/types/component'
 import { type ImageFormat, convertRaster, downloadTitle, imageFileName, imageFormatOf, saveImage } from '@/utils/imageExport'
 import { type ScriptInput, chimeraxScript, objectName, pymolScript } from './structure-script'
@@ -127,6 +128,7 @@ import {
   fragmentSites,
   ionColor,
   ION_COLORS,
+  quotePrimedValues,
   type FragmentSites,
   residuesByChain,
   type ChainMapping,
@@ -151,6 +153,27 @@ function fade(hex: string): string {
   const n = parseInt(hex.slice(1), 16)
   const mix = (c: number) => Math.round(c + (255 - c) * 0.7)
   return `rgb(${mix((n >> 16) & 255)}, ${mix((n >> 8) & 255)}, ${mix(n & 255)})`
+}
+
+// Another entry of the data drawn on its own chains (see ProteinStructureView.set_partners)
+type Partner = {
+  label: string
+  entry: SequenceData
+  sequence: string
+  sites: FragmentSites
+  range: [number, number]
+}
+type PartnerCopy = { index: number; copy: ChainMapping }
+
+// A partner takes a chain only where the two are clearly the same protein
+const PARTNER_MIN_IDENTITY = 0.5
+const PARTNER_MIN_RESIDUES = 10
+
+function rangeOf(entry: SequenceData): [number, number] {
+  const length = entry.sequence.length
+  const start = entry.start_position ?? 0
+  const end = entry.end_position ?? length - 1
+  return [start < 0 ? 0 : start, end < 0 ? length - 1 : end]
 }
 
 // The 3Dmol viewer and model live outside Vue's reactivity
@@ -190,10 +213,17 @@ export default defineComponent({
       viewerPromise: undefined as Promise<Viewer> | undefined,
       model: undefined as Model | undefined,
       viewerResizeObserver: undefined as ResizeObserver | undefined,
+      // Pixels the viewer grows by so the card ends with the tallest column of its row
+      rowFill: 0,
+      stopWatchingRow: undefined as (() => void) | undefined,
       mapping: undefined as ChainMapping | undefined,
       // Every chain that is a copy of the protein, the mapped one first
       copies: [] as ChainMapping[],
       copyByChain: new Map<string, ChainMapping>(),
+      // Every chain of the loaded structure, kept to map partners that arrive later
+      chainResidues: new Map() as ReturnType<typeof residuesByChain>,
+      partnerCopies: [] as PartnerCopy[],
+      partnerByChain: new Map<string, PartnerCopy>(),
       loadedKey: '' as string,
     }
   },
@@ -259,10 +289,52 @@ export default defineComponent({
       )
     },
     sequenceRange(): [number, number] {
-      const length = this.entry?.sequence.length ?? 0
-      const start = this.entry?.start_position ?? 0
-      const end = this.entry?.end_position ?? length - 1
-      return [start < 0 ? 0 : start, end < 0 ? length - 1 : end]
+      if (this.entry === undefined) return [0, -1]
+      return rangeOf(this.entry)
+    },
+    // Other entries of the same complex, each with its own fragment evidence
+    partners(): Partner[] {
+      const raw = this.streamlitDataStore.allDataForDrawing.partners as
+        | { label?: string; sequenceData: SequenceData | null; spectrumData: MatchedSpectrum | null }[]
+        | null
+        | undefined
+      const settings = this.args.settings
+      const ions = settingsIons(settings).map((series) => series.name)
+      const out: Partner[] = []
+      ;(raw ?? []).forEach((p) => {
+        const entry = p.sequenceData
+        if (!entry || !entry.sequence?.length) return
+        out.push({
+          label: p.label ?? '',
+          entry,
+          sequence: entry.sequence.join(''),
+          sites: fragmentSites(
+            entry,
+            p.spectrumData?.masses ?? undefined,
+            ions,
+            settings?.tolerance ?? 10,
+            toleranceUnit(settings?.tolerance_unit)
+          ),
+          range: rangeOf(entry),
+        })
+      })
+      return out
+    },
+    partnerKey(): string {
+      return this.partners.map((p) => `${p.label}|${p.sequence}`).join(';')
+    },
+    partnerLabel(): string {
+      if (this.partnerCopies.length === 0) return ''
+      const chains = new Map<number, string[]>()
+      this.partnerCopies.forEach(({ index, copy }) => {
+        if (!chains.has(index)) chains.set(index, [])
+        chains.get(index)!.push(copy.chain)
+      })
+      const parts = [...chains.entries()].map(([index, list]) => {
+        const label = this.partners[index]?.label || 'partner'
+        return `${label} on chain${list.length > 1 ? 's' : ''} ${list.join(', ')}`
+      })
+      return `; ${parts.join('; ')} (its own matched ions)`
     },
     placeholderType(): 'info' | 'warning' {
       if (this.structure?.status === 'unavailable' || this.loadError) return 'warning'
@@ -285,7 +357,8 @@ export default defineComponent({
     legend(): { label: string; color?: string; chipClass?: string }[] {
       const items: { label: string; color?: string; chipClass?: string }[] = []
       ION_COLORS.forEach((c) => {
-        if (c.types.some((t) => [...this.sites.ionTypes.values()].some((types) => types.has(t)))) {
+        const all = [this.sites, ...this.partners.map((p) => p.sites)]
+        if (c.types.some((t) => all.some((sites) => [...sites.ionTypes.values()].some((types) => types.has(t))))) {
           items.push({ label: c.label, color: c.color })
         }
       })
@@ -349,6 +422,14 @@ export default defineComponent({
     sites() {
       this.applyStyle()
     },
+    partnerKey() {
+      if (!this.loaded) return
+      this.mapPartners()
+      this.applyStyle()
+    },
+    partners() {
+      this.applyStyle()
+    },
     selectedAA(pos: number | undefined) {
       this.applyStyle()
       this.centerOn(pos)
@@ -372,13 +453,26 @@ export default defineComponent({
     this.loadStructure()
     this.resizeObserver = new ResizeObserver(() => Streamlit.setFrameHeight())
     this.resizeObserver.observe(document.body)
+    if (this.args.fillRow !== false) {
+      publishRowFill(0)
+      this.stopWatchingRow = watchRow(() => this.updateRowFill())
+    }
   },
   beforeUnmount() {
+    this.stopWatchingRow?.()
     this.resizeObserver?.disconnect()
     this.viewerResizeObserver?.disconnect()
     this.viewer?.clear()
   },
   methods: {
+    /** Grow the viewer so the card ends where the tallest column of its row ends. */
+    updateRowFill(): void {
+      publishRowFill(this.rowFill)
+      const extra = rowFillExtra()
+      if (Math.abs(extra - this.rowFill) < 2) return
+      this.rowFill = extra
+      publishRowFill(extra)
+    },
     ensureViewer(): Promise<Viewer> {
       // One promise, so updates that arrive while 3Dmol loads share one viewer
       // (two viewers stack their canvases and the stale one stays visible)
@@ -428,7 +522,10 @@ export default defineComponent({
         if (key !== this.structureKey) return
         viewer.removeAllModels()
         viewer.removeAllLabels()
-        const model = viewer.addModel(structure.data, structure.format === 'cif' ? 'cif' : 'pdb')
+        const model = viewer.addModel(
+          structure.format === 'cif' ? quotePrimedValues(structure.data ?? '') : structure.data,
+          structure.format === 'cif' ? 'cif' : 'pdb',
+        )
         this.model = markRaw(model)
         const chains = residuesByChain(model.selectedAtoms({}))
         const mapping = bestChainMapping(this.dbSequence, chains)
@@ -441,6 +538,8 @@ export default defineComponent({
         this.mapping = markRaw(mapping)
         this.copies = markRaw(identicalCopies(this.dbSequence, chains, mapping))
         this.copyByChain = markRaw(new Map(this.copies.map((c) => [c.chain, c])))
+        this.chainResidues = markRaw(chains)
+        this.mapPartners()
         this.mappingLabel = this.describeMapping(mapping, chains.size, this.copies.length - 1)
         model.setHoverable({}, true, this.onHover, this.onUnhover)
         model.setClickable({}, true, this.onClick)
@@ -497,6 +596,50 @@ export default defineComponent({
             : ''
       return `${chain}${mapping.mapped} of ${length} residues mapped (${identity.toFixed(0)}% identical)`
     },
+    // Align each partner to the chains the entry does not take; a partner
+    // takes its best chain and the identical copies of it
+    mapPartners(): void {
+      const remaining = new Map(this.chainResidues)
+      this.copies.forEach((c) => remaining.delete(c.chain))
+      const found: PartnerCopy[] = []
+      this.partners.forEach((partner, index) => {
+        if (remaining.size === 0) return
+        const best = bestChainMapping(partner.sequence, remaining)
+        if (
+          best === undefined ||
+          best.mapped < PARTNER_MIN_RESIDUES ||
+          best.identical < PARTNER_MIN_IDENTITY * best.mapped
+        ) {
+          return
+        }
+        identicalCopies(partner.sequence, remaining, best).forEach((copy) => {
+          found.push({ index, copy })
+          remaining.delete(copy.chain)
+        })
+      })
+      this.partnerCopies = markRaw(found)
+      this.partnerByChain = markRaw(new Map(found.map((p) => [p.copy.chain, p])))
+    },
+    // Partner and database position of an atom on a partner's chain
+    partnerOf(atom: { chain?: string; resi?: number }): { partner: Partner; pos: number } | undefined {
+      const hit = this.partnerByChain.get(atom.chain ?? '')
+      if (hit === undefined) return undefined
+      const partner = this.partners[hit.index]
+      if (partner === undefined) return undefined
+      return { partner, pos: hit.copy.dbOfResidue.get(atom.resi ?? NaN) ?? -1 }
+    },
+    partnerColor(partner: Partner, pos: number): string {
+      if (pos < 0) return OTHER_CHAIN
+      const [start, end] = partner.range
+      if (pos < start || pos > end) return UNOBSERVED
+      const ion = ionColor(partner.sites.ionTypes.get(pos))
+      if (ion !== undefined) return ion
+      if (this.showInternal && partner.sites.internalEnds.has(pos)) return INTERNAL_BRACKET
+      if (this.showModifications && (partner.entry.modifications ?? []).some((m) => pos >= m.start && pos <= m.end)) {
+        return MODIFICATION_BACKGROUND
+      }
+      return UNCOVERED
+    },
     // Database position of a structure atom, -1 if it is not in the protein's
     // chain or one of its copies
     positionOf(atom: { chain?: string; resi?: number }): number {
@@ -532,14 +675,25 @@ export default defineComponent({
         cartoon: {
           colorfunc: (atom: { chain?: string; resi?: number }) => {
             const pos = this.positionOf(atom)
-            if (pos < 0) return OTHER_CHAIN
-            return this.residueColor(pos)
+            if (pos >= 0) return this.residueColor(pos)
+            const partner = this.partnerOf(atom)
+            if (partner === undefined) return OTHER_CHAIN
+            const color = this.partnerColor(partner.partner, partner.pos)
+            // A selected fragment is the entry's: partners fade with the rest
+            return this.fragment !== undefined && color !== OTHER_CHAIN ? fade(color) : color
           },
         },
       })
       // Residues outside the sequence range (e.g. cleaved-off termini) are not shown
       this.copies.forEach((copy) => {
         const hidden = this.residuesOf((pos) => pos < start || pos > end, copy)
+        if (hidden.length > 0) viewer.setStyle({ chain: copy.chain, resi: hidden }, {})
+      })
+      this.partnerCopies.forEach(({ index, copy }) => {
+        const partner = this.partners[index]
+        if (partner === undefined) return
+        const [pStart, pEnd] = partner.range
+        const hidden = this.residuesOf((pos) => pos < pStart || pos > pEnd, copy)
         if (hidden.length > 0) viewer.setStyle({ chain: copy.chain, resi: hidden }, {})
       })
       if (this.showModifications) {
@@ -635,22 +789,26 @@ export default defineComponent({
       this.viewer.center({ chain: mapping.chain, resi: mapping.residues[r].resi }, 400)
     },
     describe(pos: number): string {
-      const parts = [`${this.dbSequence[pos]}${pos + 1}`]
-      const [start, end] = this.sequenceRange
+      if (this.entry === undefined) return ''
+      return this.describeIn(pos, this.entry, this.dbSequence, this.sites, this.sequenceRange)
+    },
+    describeIn(pos: number, entry: SequenceData, sequence: string, sites: FragmentSites, range: [number, number]): string {
+      const parts = [`${sequence[pos]}${pos + 1}`]
+      const [start, end] = range
       if (pos < start || pos > end) {
         parts.push('cleaved off')
       } else {
         const ions: string[] = []
-        const types = [...(this.sites.ionTypes.get(pos) ?? [])].sort()
+        const types = [...(sites.ionTypes.get(pos) ?? [])].sort()
         types.forEach((t) => {
           const n = ['a', 'b', 'c'].includes(t)
           ions.push(`${t}${n ? pos - start + 1 : end - pos + 1}`)
         })
-        this.sites.internalPieces
+        sites.internalPieces
           .filter(([first, last]) => pos === first || pos === last)
-          .forEach(([first, last]) => ions.push(`internal ${this.dbSequence.slice(first, last + 1)} (${first + 1}-${last + 1})`))
+          .forEach(([first, last]) => ions.push(`internal ${sequence.slice(first, last + 1)} (${first + 1}-${last + 1})`))
         if (ions.length > 0) parts.push(ions.join(', '))
-        const mods = (this.entry?.modifications ?? []).filter((m) => pos >= m.start && pos <= m.end)
+        const mods = (entry.modifications ?? []).filter((m) => pos >= m.start && pos <= m.end)
         mods.forEach((m) => {
           const shift = `${m.mass_diff >= 0 ? '+' : ''}${m.mass_diff.toFixed(2)} Da`
           const range = m.end > m.start ? ` (residues ${m.start + 1}-${m.end + 1})` : ''
@@ -662,6 +820,13 @@ export default defineComponent({
     onHover(atom: { chain?: string; resi?: number; resn?: string; b?: number }): void {
       const pos = this.positionOf(atom)
       if (pos < 0) {
+        const hit = this.partnerOf(atom)
+        if (hit !== undefined && hit.pos >= 0) {
+          const p = hit.partner
+          const text = this.describeIn(hit.pos, p.entry, p.sequence, p.sites, p.range)
+          this.hoverText = `${p.label ? `${p.label} · ` : ''}chain ${atom.chain} · ${text}`
+          return
+        }
         this.hoverText = `${atom.resn ?? ''} ${atom.resi ?? ''} (chain ${atom.chain}, not in the protein sequence)`
         return
       }
@@ -682,9 +847,9 @@ export default defineComponent({
       if (this.viewer === undefined) return
       const [start, end] = this.sequenceRange
       const shown = this.residuesOf((pos) => pos >= start && pos <= end)
-      if (this.copies.length > 1) {
-        // A homomer: fit every copy of the protein
-        this.viewer.zoomTo({ chain: this.copies.map((c) => c.chain) })
+      if (this.copies.length > 1 || this.partnerCopies.length > 0) {
+        // A complex: fit every copy of the protein and its partners
+        this.viewer.zoomTo({ chain: [...this.copies, ...this.partnerCopies.map((p) => p.copy)].map((c) => c.chain) })
       } else {
         this.viewer.zoomTo(this.mapping ? { chain: this.mapping.chain, ...(shown.length > 0 ? { resi: shown } : {}) } : {})
       }
@@ -698,11 +863,16 @@ export default defineComponent({
       const structure = this.structure
       if (mapping === undefined || structure?.data === undefined) return undefined
       const [start, end] = this.sequenceRange
-      const colorsOf = (chain: ChainMapping) => {
+      const baseColor = (pos: number) => this.baseColor(pos)
+      const colorsOf = (
+        chain: ChainMapping,
+        colorOf: (pos: number) => string = baseColor,
+        [from, to]: [number, number] = [start, end],
+      ) => {
         const colors = new Map<string, number[]>()
         chain.dbToResidue.forEach((r, pos) => {
-          if (r < 0 || pos < start || pos > end) return
-          const color = this.baseColor(pos)
+          if (r < 0 || pos < from || pos > to) return
+          const color = colorOf(pos)
           if (!colors.has(color)) colors.set(color, [])
           colors.get(color)!.push(chain.residues[r].resi)
         })
@@ -738,12 +908,24 @@ export default defineComponent({
           modifications: this.showModifications
             ? (this.entry?.modifications ?? []).map((mod) => this.residuesOf((pos) => pos >= mod.start && pos <= mod.end, copy))
             : [],
-        })),
+        })).concat(
+          this.partnerCopies.flatMap(({ index, copy }) => {
+            const partner = this.partners[index]
+            if (partner === undefined) return []
+            const [pStart, pEnd] = partner.range
+            return [{
+              chain: copy.chain,
+              colors: colorsOf(copy, (pos) => this.partnerColor(partner, pos), partner.range),
+              hidden: this.residuesOf((pos) => pos < pStart || pos > pEnd, copy),
+              modifications: [],
+            }]
+          })
+        ),
         otherChains: OTHER_CHAIN,
         modifications,
         modificationColor: MODIFICATION_DOT,
         legend,
-        title: `${name}${this.sourceLabel ? ` (${this.sourceLabel})` : ''}: fragment evidence, ${this.mappingLabel}`,
+        title: `${name}${this.sourceLabel ? ` (${this.sourceLabel})` : ''}: fragment evidence, ${this.mappingLabel}${this.partnerLabel}`,
       }
     },
     /** Saves a script that shows this colouring in ChimeraX or PyMOL. */
