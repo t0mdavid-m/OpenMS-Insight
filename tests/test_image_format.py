@@ -89,7 +89,10 @@ def test_every_component_with_an_image_download_is_covered():
         and name not in ("BaseComponent", "StateManager", "CacheMissError")
         and hasattr(value, "_get_component_args")
     }
-    assert {case[0] for case in IMAGE_CASES} == components - {Table, openms_insight.OligomerTable}
+    assert {case[0] for case in IMAGE_CASES} == components - {
+        Table,
+        openms_insight.OligomerTable,
+    }
 
 
 def test_default_is_svg():
