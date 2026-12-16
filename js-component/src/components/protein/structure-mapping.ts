@@ -261,7 +261,8 @@ export function fragmentSites(
   const internalEnds = new Set<number>()
   const internalPieces: [number, number][] = []
   const sites = { nTerminal, cTerminal, ionTypes: ionsAt, internalPieces, internalEnds, internalCount: 0 }
-  if (Array.isArray(entry.annotated_fragments)) {
+  // An empty list says nothing was annotated: match masses as without one
+  if (Array.isArray(entry.annotated_fragments) && entry.annotated_fragments.length > 0) {
     // Fragments annotated on the raw spectrum by an external tool
     const internal = new Set<string>()
     entry.annotated_fragments.forEach((f) => {
