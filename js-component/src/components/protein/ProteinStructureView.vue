@@ -488,8 +488,13 @@ export default defineComponent({
     describeMapping(mapping: ChainMapping, chainCount: number, copies = 0): string {
       const length = this.dbSequence.length
       const identity = mapping.mapped > 0 ? (100 * mapping.identical) / mapping.mapped : 0
-      const more = copies > 0 ? ` and ${copies} identical ${copies === 1 ? 'copy' : 'copies'}` : ''
-      const chain = chainCount > 1 ? `chain ${mapping.chain}${more}, ` : ''
+      // Several copies of the protein are all coloured, so none is named
+      const chain =
+        copies > 0
+          ? `${copies + 1} copies of the protein, `
+          : chainCount > 1
+            ? `chain ${mapping.chain}, `
+            : ''
       return `${chain}${mapping.mapped} of ${length} residues mapped (${identity.toFixed(0)}% identical)`
     },
     // Database position of a structure atom, -1 if it is not in the protein's
