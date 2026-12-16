@@ -79,10 +79,12 @@ class DeconvolvedSpectrum(BaseComponent):
     _render_features = (
         "measure",
         "measure_residues",
+        "peak_labels",
         "image_format",
         "keep_zoom",
         "top_peak_labels",
         "zoom_identifier",
+        "x_markers",
     )
     # One row holds a whole spectrum: keep row groups small so that selecting a
     # spectrum reads a few spectra rather than a large slice of the run.
@@ -113,12 +115,15 @@ class DeconvolvedSpectrum(BaseComponent):
         measure: bool = True,
         measure_tolerance: float = DEFAULT_MEASURE_TOLERANCE,
         measure_residues: dict[str, float] | None = None,
+        peak_labels: bool = True,
         image_format: str | None = None,
         keep_zoom: bool = False,
         top_peak_labels: int = 10,
         show_top_peak_labels: bool = False,
         fragment_matches_identifier: str | None = None,
         zoom_identifier: str | None = None,
+        x_markers: dict[str, float] | list[dict[str, Any]] | None = None,
+        x_marker_tolerance: float | None = None,
         **kwargs,
     ):
         """
@@ -173,6 +178,13 @@ class DeconvolvedSpectrum(BaseComponent):
                 (default 0.02); a difference matches within twice this.
             measure_residues: Extra named masses to match besides the 20
                 standard residues, e.g. ``{"M(Oxidation)": 147.0354}``.
+            peak_labels: Show a "Label peaks" button in the plot toolbar
+                (default True; False hides it). In label mode, clicking a mass
+                (or a raw peak) opens a text box for your own label (Enter
+                keeps it, Esc closes); clicking a label changes it, and an
+                empty text removes it. Labels are kept per spectrum while the
+                plot is on the page and are included in the image download.
+                Render-time only: not part of the cache.
             image_format: Format of the image download: 'svg', 'png', 'jpeg'
                 or 'webp'. None (default) follows
                 ``openms_insight.set_image_format()`` (default 'svg') when the
@@ -202,6 +214,15 @@ class DeconvolvedSpectrum(BaseComponent):
                 in the browser). The plot reports its ranges there after a zoom
                 or pan and zooms to a value set there, e.g. by a saved view.
                 Render-time only: not part of the cache.
+            x_markers: Positions on the x axis (mass, or m/z in the raw-peak
+                views) to mark, as ``{label: x}`` or a list of ``{'x', 'label',
+                'color'}`` dicts (default None). Each gets a dotted guide in
+                its own colour and its label; a Markers button hides them.
+                Render-time only: not part of the cache.
+            x_marker_tolerance: With a number (x units), the most intense
+                mass or peak within it of a marker gets a dot and the marker's
+                label (default None: guides only). Render-time only: not part
+                of the cache.
             **kwargs: Additional configuration options.
         """
         if view not in VIEWS:
@@ -230,11 +251,14 @@ class DeconvolvedSpectrum(BaseComponent):
             measure=measure,
             measure_tolerance=measure_tolerance,
             measure_residues=measure_residues,
+            peak_labels=peak_labels,
             image_format=image_format,
             keep_zoom=keep_zoom,
             top_peak_labels=top_peak_labels,
             show_top_peak_labels=show_top_peak_labels,
             zoom_identifier=zoom_identifier,
+            x_markers=x_markers,
+            x_marker_tolerance=x_marker_tolerance,
         )
 
         # Render-time option, kept out of the cache config

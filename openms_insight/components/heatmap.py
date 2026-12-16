@@ -102,6 +102,8 @@ class Heatmap(BaseComponent):
 
     _component_type: str = "heatmap"
     _render_features = ("measure", "image_format")
+    # Its zoom picks the resolution of the data: part of the cache configuration
+    _own_render_options = ("zoom_identifier",)
 
     # Data that grows while it is shown (e.g. a live acquisition) changes in a
     # few rows per refresh: only those are sent again

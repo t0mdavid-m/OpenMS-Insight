@@ -42,6 +42,7 @@ import { copyText, fillUsi, usiTool } from '@/utils/usi'
 import {
   markerDots,
   markerOverlay,
+  markerTools,
   matchMarkers,
   sortedByX,
   type MarkerMatch,
@@ -58,7 +59,7 @@ import { pickedValue, sameValue, selectedValue } from '@/utils/pickValue'
 import { useXNavigation } from '@/composables/useXNavigation'
 import { imageFormatOf } from '@/utils/imageExport'
 import { downloadTool } from '@/utils/plotlyDownload'
-import { ICONS, TOOLBAR_HEIGHT, type PlotTool, boldTitle } from '@/utils/plotTools'
+import { TOOLBAR_HEIGHT, type PlotTool, boldTitle } from '@/utils/plotTools'
 import PlotToolbar from './PlotToolbar.vue'
 
 // Default styling configuration
@@ -899,21 +900,9 @@ export default defineComponent({
 
     /** The Markers switch, only for a plot with x markers. */
     markerTools(): PlotTool[] {
-      if (!this.args.xMarkers || this.args.xMarkers.length === 0) return []
-      return [
-        {
-          id: 'x-markers',
-          group: 'annotate',
-          icon: ICONS.markers,
-          label: 'Show markers',
-          short: 'Markers',
-          help: this.markersShown ? 'hide the marked x positions' : 'show the marked x positions',
-          active: this.markersShown,
-          run: () => {
-            this.markersShown = !this.markersShown
-          },
-        },
-      ]
+      return markerTools(this.args.xMarkers, this.markersShown, () => {
+        this.markersShown = !this.markersShown
+      })
     },
 
     toolbarTools(): PlotTool[] {

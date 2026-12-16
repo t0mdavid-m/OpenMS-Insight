@@ -51,6 +51,7 @@ class MirrorPlot(BaseComponent):
         "keep_zoom",
         "top_peak_labels",
         "zoom_identifier",
+        "x_markers",
         "mz_window",
         "usi",
     )
@@ -95,6 +96,8 @@ class MirrorPlot(BaseComponent):
         top_peak_labels: int = 10,
         show_top_peak_labels: bool = False,
         zoom_identifier: str | None = None,
+        x_markers: dict[str, float] | list[dict[str, Any]] | None = None,
+        x_marker_tolerance: float | None = None,
         window_identifier: str | None = None,
         window_tolerance: float | str = DEFAULT_WINDOW_TOLERANCE,
         usi: str | None = None,
@@ -197,6 +200,15 @@ class MirrorPlot(BaseComponent):
                 in the browser). The plot reports its ranges there after a zoom
                 or pan and zooms to a value set there, e.g. by a saved view.
                 Render-time only: not part of the cache.
+            x_markers: Positions on the x axis to mark across both spectra,
+                as ``{label: x}`` or a list of ``{'x', 'label', 'color'}``
+                dicts (default None). Each gets a dotted guide in its own
+                colour and its label; a Markers button hides them. Render-time
+                only: not part of the cache.
+            x_marker_tolerance: With a number (x units), a marker's label
+                sits above the most intense peak of the top spectrum within it
+                (default None: guides only). Render-time only: not part of the
+                cache.
             window_identifier: State identifier of an x window to shade over
                 both spectra, e.g. the m/z window of an XIC shown elsewhere
                 (default None). The value there is a centre (widened by
@@ -248,6 +260,8 @@ class MirrorPlot(BaseComponent):
             top_peak_labels=top_peak_labels,
             show_top_peak_labels=show_top_peak_labels,
             zoom_identifier=zoom_identifier,
+            x_markers=x_markers,
+            x_marker_tolerance=x_marker_tolerance,
             window_identifier=window_identifier,
             window_tolerance=window_tolerance,
             usi=usi,

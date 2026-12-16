@@ -141,14 +141,21 @@ def unsupported_options(features: Iterable[str], options: Iterable[str]) -> list
     ]
 
 
-def components_with(feature: str) -> list[str]:
-    """Names of the registered components whose view offers ``feature``."""
+def offers(cls: type, option: str) -> bool:
+    """Whether a component class takes the shared render option ``option``."""
+    return OPTION_FEATURE[option] in getattr(
+        cls, "_render_features", ()
+    ) or option in getattr(cls, "_own_render_options", ())
+
+
+def components_with(option: str) -> list[str]:
+    """Names of the registered components that take the render option ``option``."""
     from .registry import list_registered_components
 
     return sorted(
         cls.__name__
         for cls in set(list_registered_components().values())
-        if feature in getattr(cls, "_render_features", ())
+        if offers(cls, option)
     )
 
 
@@ -157,10 +164,23 @@ class RenderOptions:
 
     #: The shared render features (keys of RENDER_FEATURES) the view implements.
     _render_features: tuple[str, ...] = ()
+    #: Shared option names the component implements in its own way instead
+    #: (Heatmap's zoom_identifier picks the resolution of its data, so it is
+    #: part of its cache configuration).
+    _own_render_options: tuple[str, ...] = ()
+
+    @classmethod
+    def _unsupported(cls, options: Iterable[str]) -> list[str]:
+        own = set(cls._own_render_options)
+        return [
+            o
+            for o in unsupported_options(cls._render_features, options)
+            if o not in own
+        ]
 
     @classmethod
     def _unsupported_message(cls, option: str) -> str:
-        offered_by = components_with(OPTION_FEATURE[option])
+        offered_by = components_with(option)
         return f"{cls.__name__} does not support {option!r}" + (
             f" (offered by {', '.join(offered_by)})" if offered_by else ""
         )
@@ -168,7 +188,7 @@ class RenderOptions:
     @classmethod
     def _check_render_options(cls, options: Iterable[str]) -> None:
         """Raise for a shared render option this component's view lacks."""
-        missing = unsupported_options(cls._render_features, options)
+        missing = cls._unsupported(options)
         if missing:
             raise ValueError(cls._unsupported_message(missing[0]))
 
@@ -177,7 +197,7 @@ class RenderOptions:
         cls, options: Iterable[str], stacklevel: int = 4
     ) -> None:
         """Warn for shared render options this view lacks (they have no effect)."""
-        for option in unsupported_options(cls._render_features, options):
+        for option in cls._unsupported(options):
             warnings.warn(
                 cls._unsupported_message(option) + "; it has no effect",
                 UserWarning,
