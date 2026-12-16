@@ -1,13 +1,14 @@
 # Views are a host-independent npm package; the streaming engine stays in Python
 
-Status: proposed
+Status: accepted
 
 Every view today is a Streamlit custom component. Python talks to the views
 through `rendering/bridge.py`, which calls `st.session_state`, `st.rerun` and
 `components.declare_component`; `core/state.py` keeps the selection state in
-`st.session_state`; and about 30 Vue files import `streamlit-component-lib`, most
-of them for `Streamlit.setFrameHeight` or the `Theme` type, while all data reaches
-them through `stores/streamlit-data.ts`. The caching, preprocessing, filtering and
+`st.session_state`; `components/table.py` and `core/image_format.py` read
+`st.session_state` directly; and 18 Vue files import `streamlit-component-lib`,
+mostly for `Streamlit.setFrameHeight` (23 calls), `ArrowTable` or the `Theme`
+type, while all data reaches them through `stores/streamlit-data.ts`. The caching, preprocessing, filtering and
 pagination in `core/` and `preprocessing/` hold no Streamlit code, but the only way
 to drive them is the Streamlit rerun cycle.
 
@@ -106,7 +107,8 @@ working for Streamlit apps.
 - `streamlit` moves from a core dependency to the `streamlit` extra once
   `hosts/streamlit` is the only module importing it. Under
   [ADR 0001](0001-dependency-tiers.md) this needs `openms_insight/__init__.py`
-  to stop importing it; the Streamlit entry points move to
+  to stop reaching it (today it imports `rendering.bridge`, which imports
+  `streamlit` at module level); the Streamlit entry points move to
   `openms_insight.streamlit` with re-exports kept for one minor release.
 - Workarounds that exist only because of the rerun cycle (the sent-hash
   bookkeeping, `_requestData`, counter echoing, `defer_reruns`) stay in the
