@@ -37,6 +37,7 @@ export interface OligomerRow {
   chance?: number | null
   inside?: boolean
   in_window?: boolean
+  window_charge?: number | null
   mz?: number | null
   shifted?: number | null
   delta?: number | null
@@ -78,5 +79,24 @@ export function compositionText(copies: [string, number, string][]): string {
 /** The m/z of a composition with the fit `pick` of its offset (null: none picked). */
 export function shiftedMz(row: OligomerRow, pick: number): number | null {
   const fit = pick >= 0 ? row.fits?.[pick] : undefined
-  return fit && row.mz != null && row.charge ? row.mz + fit.mass / row.charge : null
+  const z = row.window_charge ?? row.charge
+  return fit && row.mz != null && z ? row.mz + fit.mass / z : null
+}
+
+/** How far a composition outside the window is from it at best, bare or with any adduct (null: one of them is inside). */
+export function windowGap(
+  row: OligomerRow,
+  low: number,
+  high: number,
+): { mz: number; da: number; side: 'below' | 'above' } | null {
+  const z = row.window_charge ?? row.charge
+  if (row.mz == null || !z) return null
+  let best: { mz: number; side: 'below' | 'above' } | null = null
+  const candidates = [row.mz, ...(row.fits ?? []).map((f) => row.mz! + f.mass / z)]
+  for (const mz of candidates) {
+    if (mz >= low && mz <= high) return null
+    const gap = mz < low ? { mz: low - mz, side: 'below' as const } : { mz: mz - high, side: 'above' as const }
+    if (best == null || gap.mz < best.mz) best = gap
+  }
+  return best && { mz: best.mz, da: best.mz * z, side: best.side }
 }

@@ -124,8 +124,11 @@ class OligomerTable(BaseComponent):
                 ``rows``, each a dict with ``group`` (rows of one group follow
                 a label row), ``copies`` ([[subunit, copies, colour], ...]),
                 ``charge``, ``chance``, ``inside`` (False: drawn faded),
-                ``in_window`` (False: "outside the window"), ``mz`` (of the
-                composition without adducts), ``delta`` (mass offset, Da),
+                ``in_window`` (False: the row also says how far it is from
+                the window at best, bare or with any adduct), ``mz`` (of the
+                composition without adducts), ``window_charge`` (the charge
+                ``mz`` is placed at, when it differs from ``charge``; adduct
+                shifts use it), ``delta`` (mass offset, Da),
                 ``fits`` ([{'label', 'mass', 'error'}]: adducts explaining the
                 offset; a single fit labelled 'bare' means none is needed),
                 ``pick`` (index of the fit picked, -1: none of them),

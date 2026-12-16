@@ -127,6 +127,7 @@ import {
   fragmentSites,
   ionColor,
   ION_COLORS,
+  quotePrimedValues,
   type FragmentSites,
   residuesByChain,
   type ChainMapping,
@@ -428,7 +429,10 @@ export default defineComponent({
         if (key !== this.structureKey) return
         viewer.removeAllModels()
         viewer.removeAllLabels()
-        const model = viewer.addModel(structure.data, structure.format === 'cif' ? 'cif' : 'pdb')
+        const model = viewer.addModel(
+          structure.format === 'cif' ? quotePrimedValues(structure.data ?? '') : structure.data,
+          structure.format === 'cif' ? 'cif' : 'pdb',
+        )
         this.model = markRaw(model)
         const chains = residuesByChain(model.selectedAtoms({}))
         const mapping = bestChainMapping(this.dbSequence, chains)

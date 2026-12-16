@@ -67,7 +67,7 @@
               <!-- Isolation window: the window, the full-scan peak in it, the composition without and with adducts -->
               <td class="c">
                 <span v-if="win.low == null || win.high == null" class="na">—</span>
-                <span v-else-if="r.in_window === false" class="na">outside the window</span>
+                <span v-else-if="r.mz == null" class="na">—</span>
                 <template v-else>
                   <svg :width="windowW" height="22">
                     <rect :x="wx(win.low)" y="6" :width="wx(win.high) - wx(win.low)" height="10" rx="2" class="win" />
@@ -83,11 +83,16 @@
                         {{ r.mz < win.low - 1.5 ? '◀' : '▶' }}
                       </text>
                       <circle v-else :cx="wx(r.mz)" cy="11" r="4.2" class="bare">
-                        <title>{{ compositionText(r.copies) }} without adducts: m/z {{ fmt(r.mz, 2) }}</title>
+                        <title>{{ compositionText(r.copies) }} at {{ r.window_charge ?? r.charge }}+ without adducts: m/z {{ fmt(r.mz, 2) }}</title>
                       </circle>
                     </template>
                   </svg>
+                  <div v-if="gapOf(r)" class="wgap" :data-gap="i">
+                    {{ gapOf(r)!.side === 'below' ? '◀' : '▶' }} at best {{ fmt(gapOf(r)!.mz, 2) }} m/z ({{ fmt(gapOf(r)!.da, 1) }} Da)
+                    {{ gapOf(r)!.side }} the window
+                  </div>
                   <div v-if="r.delta != null" class="adl" :style="{ maxWidth: windowW + 20 + 'px' }">
+                    <span v-if="r.window_charge != null && r.window_charge !== r.charge" class="wz">at {{ r.window_charge }}+:</span>
                     <span v-if="!r.fits || r.fits.length === 0" class="ad0">{{ signed(r.delta) }} Da · no adduct fits</span>
                     <span v-else-if="r.fits[0].label === 'bare'" class="ad">{{ signed(r.delta) }} Da · bare</span>
                     <template v-else>
@@ -244,6 +249,7 @@ import {
   fmt,
   shiftedMz,
   signed,
+  windowGap,
   type ChargeState,
   type OligomerData,
   type OligomerRow,
@@ -403,6 +409,10 @@ export default defineComponent({
       const hi = (this.win.high ?? 0) + 1.5
       const x = Math.min(Math.max(v ?? lo, lo), hi)
       return +(6 + ((x - lo) / (hi - lo)) * (this.windowW - 12)).toFixed(1)
+    },
+    gapOf(r: OligomerRow): { mz: number; da: number; side: 'below' | 'above' } | null {
+      if (r.in_window !== false || this.win.low == null || this.win.high == null) return null
+      return windowGap(r, this.win.low, this.win.high)
     },
     outside(mz: number): boolean {
       return mz < (this.win.low ?? 0) - 1.5 || mz > (this.win.high ?? 0) + 1.5
@@ -596,6 +606,15 @@ svg text {
 }
 .ad0 {
   color: var(--muted);
+}
+.wz {
+  color: var(--muted);
+  margin-right: 3px;
+}
+.wgap {
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
 }
 .alt {
   color: #a45a00;
