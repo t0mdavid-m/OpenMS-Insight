@@ -4,8 +4,8 @@
  * Full screen used to put one view's frame in full screen, which shows that
  * view alone. Here the page holding the frames goes full screen instead, and
  * the frames are laid over it as tiles, in one of three view modes: the view
- * alone; side by side, the view on one part of the screen and the page itself
- * (without the view) on the other; or every view linked to it (its panel),
+ * alone; side by side, the view on one part of the screen and the page's other
+ * views on the other, in their page layout scaled down to fit; or every view linked to it (its panel),
  * which the viewer can arrange (layout, order by dragging a tile's header, the
  * main tile's width, hiding a tile).
  *
@@ -19,7 +19,7 @@
  * by the `data-insight-tile` attribute on its frame and an `insight-tile` event
  * (see utils/fullscreen.ts, which sizes the view to the tile).
  */
-import { arrange, clampRatio, hitTest, PANEL_LAYOUTS, type PanelLayout, type Rect } from './layout'
+import { arrange, clampRatio, hitTest, PANEL_LAYOUTS, shrinkLayout, type PanelLayout, type Rect } from './layout'
 import { linkedViews } from './links'
 
 /** What a view tells the page about itself (core/panel.py sends it). */
@@ -153,6 +153,10 @@ export class FramePanel {
   private readonly doc: Document
   private readonly start: ViewInfo
   private tiles: Tile[] = []
+  /** Every view on the page, linked or not (the side-by-side mode shows them all). */
+  private all: Tile[] = []
+  /** Where each view sits on the page, measured before it became a tile. */
+  private readonly pageRects = new Map<string, Rect>()
   /** The view shown alone in single mode. */
   private current: string
   private arrangement: Arrangement
@@ -201,9 +205,10 @@ export class FramePanel {
     this.ui?.remove()
     this.style = null
     this.ui = null
-    const framed = this.tiles.map((t) => t.frame)
+    const framed = this.all.map((t) => t.frame)
     this.shown = []
     this.tiles = []
+    this.all = []
     for (const frame of framed) {
       frame.removeAttribute(TILE_ATTRIBUTE)
       notifyFrame(frame)
@@ -217,6 +222,13 @@ export class FramePanel {
   /** The views of the panel: the start view and every view linked to it. */
   private discover(): boolean {
     const views = pageViews(this.host)
+    // The page's layout, kept to draw it smaller beside the view
+    for (const { info, frame } of views) {
+      if (this.pageRects.has(info.key) || frame.hasAttribute(TILE_ATTRIBUTE)) continue
+      const r = frame.getBoundingClientRect()
+      if (r.width > 0 && r.height > 0)
+        this.pageRects.set(info.key, { x: r.left, y: r.top, width: r.width, height: r.height })
+    }
     const linked = linkedViews(
       views.map((t) => ({
         ...t,
@@ -227,14 +239,16 @@ export class FramePanel {
     ).map(({ info, frame }) => ({ info, frame }))
     const changed = linked.length !== this.tiles.length || linked.some((t, i) => t.frame !== this.tiles[i]?.frame)
     // Frames that left the panel are views again
-    for (const old of this.tiles) {
-      if (!linked.some((t) => t.frame === old.frame)) {
+    for (const old of this.all) {
+      if (!views.some((t) => t.frame === old.frame)) {
         old.frame.removeAttribute(TILE_ATTRIBUTE)
         notifyFrame(old.frame)
       }
     }
     this.tiles = linked
-    return changed
+    const allChanged = views.length !== this.all.length || views.some((t, i) => t.frame !== this.all[i]?.frame)
+    this.all = views
+    return changed || allChanged
   }
 
   private restore(): void {
@@ -270,7 +284,7 @@ export class FramePanel {
   }
 
   private tile(key: string): Tile | undefined {
-    return this.tiles.find((t) => t.info.key === key)
+    return this.all.find((t) => t.info.key === key)
   }
 
   private visibleKeys(): string[] {
@@ -436,13 +450,20 @@ export class FramePanel {
 
     const panel = this.mode === 'panel' && this.tiles.length > 1
     const side = this.mode === 'side'
-    const keys = panel ? this.visibleKeys() : [this.current]
+    let keys = panel ? this.visibleKeys() : [this.current]
     let rects: Rect[]
-    let page: Rect | null = null
     if (side) {
+      // Beside the view, the page's other views in their page layout, smaller
       const [view, rest] = this.sideRects(area)
-      rects = [view]
-      page = rest
+      const others = this.all.map((t) => t.info.key).filter((k) => k !== this.current && this.pageRects.has(k))
+      keys = [this.current, ...others]
+      rects = [
+        view,
+        ...shrinkLayout(
+          others.map((k) => this.pageRects.get(k) as Rect),
+          rest,
+        ),
+      ]
     } else {
       rects = arrange(keys.length, this.arrangement.layout, area, {
         gap: GAP,
@@ -456,15 +477,7 @@ export class FramePanel {
     const rules: string[] = [this.baseCss()]
     // Beside the view, the page itself, without the view (its frame is laid
     // over the screen, so its place on the page closes)
-    if (page) {
-      rules.push(
-        `html.insight-panel-on body{visibility:visible!important;position:fixed!important;` +
-          `left:${page.x}px!important;top:${page.y}px!important;width:${page.width}px!important;` +
-          `height:${page.height}px!important;margin:0!important;overflow:auto!important;` +
-          `outline:1px solid ${this.border()};border-radius:6px;}`,
-      )
-    }
-    this.tiles.forEach((tile) => {
+    this.all.forEach((tile) => {
       const index = this.shown.findIndex((s) => s.tile === tile)
       if (index < 0) {
         if (tile.frame.hasAttribute(TILE_ATTRIBUTE)) {
@@ -481,7 +494,7 @@ export class FramePanel {
           `left:${rect.x}px!important;top:${top}px!important;width:${rect.width}px!important;` +
           `height:${frameHeight}px!important;max-width:none!important;min-width:0!important;margin:0!important;` +
           `z-index:2147483000!important;border:0!important;background:${this.theme.backgroundColor}!important;` +
-          `${panel ? `border-radius:0 0 6px 6px;outline:1px solid ${this.border()};` : ''}}`,
+          `${panel ? `border-radius:0 0 6px 6px;outline:1px solid ${this.border()};` : side && index > 0 ? `border-radius:4px;outline:1px solid ${this.border()};` : ''}}`,
       )
     })
     if (!this.style) {

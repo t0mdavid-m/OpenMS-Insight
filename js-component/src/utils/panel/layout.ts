@@ -128,6 +128,48 @@ export function arrange(count: number, layout: PanelLayout, area: Rect, options:
   }
 }
 
+/**
+ * Move each rectangle up as far as the ones above it in its columns allow,
+ * closing the holes that views taken out of the layout leave.
+ */
+export function compactUp(rects: Rect[], gap = 16): Rect[] {
+  const top = Math.min(...rects.map((r) => r.y))
+  const order = rects.map((r, i) => i).sort((a, b) => rects[a].y - rects[b].y || rects[a].x - rects[b].x)
+  const placed: Rect[] = []
+  const out: Rect[] = rects.map((r) => ({ ...r }))
+  for (const i of order) {
+    const r = rects[i]
+    const above = placed.filter((p) => p.x < r.x + r.width && r.x < p.x + p.width)
+    const y = above.length ? Math.max(...above.map((p) => p.y + p.height)) + gap : top
+    out[i] = { ...r, y: Math.min(r.y, y) }
+    placed.push(out[i])
+  }
+  return out
+}
+
+/**
+ * The rectangles of a page's layout, closed up and scaled down together to fit
+ * `area`: the views keep where they sit relative to each other and only get
+ * smaller. The layout keeps its proportions, top-left in the area and centred
+ * across.
+ */
+export function shrinkLayout(layout: Rect[], area: Rect): Rect[] {
+  if (layout.length === 0) return []
+  const rects = compactUp(layout)
+  const left = Math.min(...rects.map((r) => r.x))
+  const top = Math.min(...rects.map((r) => r.y))
+  const width = Math.max(...rects.map((r) => r.x + r.width)) - left
+  const height = Math.max(...rects.map((r) => r.y + r.height)) - top
+  const scale = Math.min(area.width / width, area.height / height, 1)
+  const offset = area.x + Math.max(0, (area.width - width * scale) / 2)
+  return rects.map((r) => ({
+    x: Math.round(offset + (r.x - left) * scale),
+    y: Math.round(area.y + (r.y - top) * scale),
+    width: Math.round(r.width * scale),
+    height: Math.round(r.height * scale),
+  }))
+}
+
 /** Index of the rectangle containing the point, or -1. */
 export function hitTest(rects: Rect[], x: number, y: number): number {
   return rects.findIndex((r) => x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height)
