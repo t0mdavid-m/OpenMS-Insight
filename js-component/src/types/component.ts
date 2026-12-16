@@ -626,11 +626,30 @@ export interface DeconvolvedSpectrumComponentArgs extends BaseComponentArgs, Mea
   } | null
   /** Isolation window shaded in the m/z views */
   isolationWindow?: { lower: number; upper: number; target?: number } | null
+  /** Groups of raw peaks coloured and labelled in the m/z views (set_peak_groups) */
+  peakGroups?: PeakGroup[] | null
+  /** Swatches drawn above the plot, one per colour the peak groups use */
+  peakGroupLegend?: { label: string; color: string }[] | null
   /** Identifier a ProteinSequenceView writes its matched fragment ions to */
   fragmentMatchesIdentifier?: string | null
   /** Data column whose value tells this spectrum apart (FragmentMatches.spectrum) */
   spectrumKeyColumn?: string | null
   height?: number
+}
+
+/** Raw peaks that belong together (the charge states of one mass), drawn in one colour. */
+export interface PeakGroup {
+  /** m/z of the peaks; each is matched to the nearest drawn peak within 10 ppm */
+  mzs: number[]
+  /** Charge of each peak, written above it */
+  charges?: number[] | null
+  /** Text above the tallest peak of the group */
+  label: string
+  color: string
+  /** Read-out of the group's peaks */
+  hover?: string | null
+  /** Picture (an image URL, a data: URI too) above the label */
+  image?: string | null
 }
 
 /** A fragment ion matched by a ProteinSequenceView, for spectra to mark. */

@@ -230,6 +230,9 @@ class DeconvolvedSpectrum(BaseComponent):
         self._envelope: dict[str, Any] | None = None
         # Isolation window marked in the m/z views (set per render, not cached)
         self._isolation_window: dict[str, float] | None = None
+        # Groups of raw peaks coloured and labelled (set per render, not cached)
+        self._peak_groups: list[dict[str, Any]] | None = None
+        self._peak_group_legend: list[dict[str, str]] | None = None
 
         # Render-time options, kept out of the cache config (see core/measure.py)
         self._measure = validate_measure(measure)
@@ -312,6 +315,8 @@ class DeconvolvedSpectrum(BaseComponent):
         self._ladder = None
         self._envelope = None
         self._isolation_window = None
+        self._peak_groups = None
+        self._peak_group_legend = None
 
     def _data_columns(self) -> list[str]:
         """Columns this view draws from (filter columns are added separately)."""
@@ -510,6 +515,65 @@ class DeconvolvedSpectrum(BaseComponent):
                 self._isolation_window["target"] = float(target_mz)
         return self
 
+    def set_peak_groups(
+        self,
+        groups: list[dict[str, Any]] | None,
+        legend: list[tuple[str, str]] | None = None,
+    ) -> "DeconvolvedSpectrum":
+        """
+        Colour and label groups of raw peaks in the m/z views for the next render.
+
+        A group is typically the charge states of one mass. Each group is a dict:
+
+        - ``mzs``: m/z of its peaks; each is matched to the nearest drawn peak
+          within 10 ppm (a peak taken by an earlier group stays with it).
+        - ``label``: text above the tallest peak of the group in view.
+        - ``color``: colour of its peaks and label.
+        - ``charges`` (optional): charge of each peak, written above the other
+          peaks and after the label.
+        - ``hover`` (optional): read-out of the group's peaks, else the label.
+        - ``image`` (optional): a picture above the label, as an image URL or
+          a ``data:`` URI (an SVG, for example).
+
+        Labels that would overlap the label of a more intense group are left
+        out until the user zooms in. The groups are drawn while the annotations
+        are shown, in ``'annotated'`` and in ``'ladder'`` drilled down.
+
+        Args:
+            groups: The groups. None or an empty list clears them.
+            legend: ``(label, color)`` pairs drawn as swatches above the plot,
+                saying what the colours mean.
+
+        Returns:
+            Self for method chaining.
+        """
+        cleaned: list[dict[str, Any]] = []
+        for group in groups or []:
+            mzs = [float(mz) for mz in group.get("mzs") or []]
+            if not mzs:
+                continue
+            entry: dict[str, Any] = {
+                "mzs": mzs,
+                "label": str(group.get("label", "")),
+                "color": str(group.get("color", "#E4572E")),
+            }
+            charges = group.get("charges")
+            if charges is not None:
+                if len(charges) != len(mzs):
+                    raise ValueError("a peak group needs one charge per m/z")
+                entry["charges"] = [None if z is None else int(z) for z in charges]
+            for key in ("hover", "image"):
+                if group.get(key):
+                    entry[key] = str(group[key])
+            cleaned.append(entry)
+        self._peak_groups = cleaned or None
+        self._peak_group_legend = (
+            [{"label": str(label), "color": str(color)} for label, color in legend]
+            if legend and cleaned
+            else None
+        )
+        return self
+
     def set_fragment_matches_identifier(
         self, identifier: str | None
     ) -> "DeconvolvedSpectrum":
@@ -548,6 +612,10 @@ class DeconvolvedSpectrum(BaseComponent):
         # Only when set, so the args of other callers stay as they were
         if self._isolation_window:
             args["isolationWindow"] = self._isolation_window
+        if self._peak_groups:
+            args["peakGroups"] = self._peak_groups
+            if self._peak_group_legend:
+                args["peakGroupLegend"] = self._peak_group_legend
         if self._fragment_matches_identifier:
             args["fragmentMatchesIdentifier"] = self._fragment_matches_identifier
             # The spectrum is told apart by its first filter column, which is

@@ -516,6 +516,51 @@ class TestDeconvolvedSpectrum:
         spectrum.set_isolation_window(None)
         assert "isolationWindow" not in spectrum._get_component_args()
 
+    def test_peak_groups(
+        self, mock_streamlit, temp_cache_dir, sample_deconvolved_spectra
+    ):
+        spectrum = DeconvolvedSpectrum(
+            cache_id="groups",
+            data=sample_deconvolved_spectra,
+            filters={"scan": "scan_idx"},
+            view="annotated",
+            cache_path=str(temp_cache_dir),
+        )
+        assert "peakGroups" not in spectrum._get_component_args()
+
+        spectrum.set_peak_groups(
+            [
+                {
+                    "mzs": [1000, 1100.5],
+                    "charges": [11, 10],
+                    "label": "11.0 kDa",
+                    "color": "#123456",
+                    "image": "data:image/svg+xml;base64,AA==",
+                },
+                {"mzs": [], "label": "dropped"},
+                {"mzs": [900.0], "label": "x", "hover": "one peak"},
+            ],
+            legend=[("Identified", "#123456")],
+        )
+        args = spectrum._get_component_args()
+        assert args["peakGroups"] == [
+            {
+                "mzs": [1000.0, 1100.5],
+                "label": "11.0 kDa",
+                "color": "#123456",
+                "charges": [11, 10],
+                "image": "data:image/svg+xml;base64,AA==",
+            },
+            {"mzs": [900.0], "label": "x", "color": "#E4572E", "hover": "one peak"},
+        ]
+        assert args["peakGroupLegend"] == [{"label": "Identified", "color": "#123456"}]
+
+        with pytest.raises(ValueError, match="one charge per m/z"):
+            spectrum.set_peak_groups([{"mzs": [1.0, 2.0], "charges": [1]}])
+        spectrum.set_peak_groups(None, legend=[("Identified", "#123456")])
+        args = spectrum._get_component_args()
+        assert "peakGroups" not in args and "peakGroupLegend" not in args
+
     def test_deconvolved_view_needs_no_peaks(self, mock_streamlit, temp_cache_dir):
         data = pl.LazyFrame(
             {"scan_idx": [0], "masses": [[1.0]], "intensities": [[2.0]]}
