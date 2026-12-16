@@ -51,6 +51,7 @@ import {
   type WindowOverlay,
 } from '@/utils/mzWindow'
 import { copyText, fillUsi, usiTool } from '@/utils/usi'
+import { markerOverlay, markerTools, matchMarkers, sortedByX, type MarkerMatch, type MarkerOverlay } from '@/utils/xMarkers'
 import PlotToolbar from './PlotToolbar.vue'
 
 // Default styling configuration (matches PlotlyLineplot for visual consistency)
@@ -122,6 +123,8 @@ export default defineComponent({
       isInitialized: false as boolean,
       // The Window button hides the shaded window (window_identifier) and shows it again
       windowShown: true as boolean,
+      // The Markers button hides the x markers (x_markers) and shows them again
+      markersShown: true as boolean,
       /** Outcome of the last USI copy, shown on its button for a moment (null: none). */
       usiCopied: null as boolean | null,
       usiTimer: 0,
@@ -194,6 +197,9 @@ export default defineComponent({
         ...this.topPeaks.tools(),
         ...this.pinZoom.tools(),
         ...this.windowTools,
+        ...markerTools(this.args.xMarkers, this.markersShown, () => {
+          this.markersShown = !this.markersShown
+        }),
         ...this.usiTools,
         downloadTool({
           plotId: this.id,
@@ -377,6 +383,10 @@ export default defineComponent({
     },
     // Window button: the shaded window hidden or shown again
     windowShown() {
+      this.recolor()
+    },
+    // Markers button: x markers hidden or shown again
+    markersShown() {
       this.recolor()
     },
     'selectionStore.$state': {
@@ -578,6 +588,39 @@ export default defineComponent({
      * button), the lower side's below its sticks. Peaks with an annotation or
      * one of your labels keep only that.
      */
+    /**
+     * Guides and labels of the x markers in view, across both spectra. With
+     * x_marker_tolerance a marker takes the tallest peak of the top spectrum
+     * within it, and its label sits above that peak.
+     */
+    /** The x markers with their colour and matched peak of the top spectrum. */
+    markerMatches(): MarkerMatch[] {
+      const markers = this.args.xMarkers
+      if (!this.markersShown || !markers || markers.length === 0) return []
+      const x = this.topData?.x ?? []
+      const tolerance = this.args.xMarkerTolerance
+      return matchMarkers(markers, x, this.topData?.y ?? [], tolerance ? sortedByX(x) : [], tolerance)
+    },
+    markerLayer(): MarkerOverlay {
+      const matches = this.markerMatches()
+      if (matches.length === 0) return { shapes: [], annotations: [] }
+      const x = this.topData?.x ?? []
+      const y = this.topData?.y ?? []
+      const tolerance = this.args.xMarkerTolerance
+      const element = document.getElementById(this.id) as unknown as { _fullLayout?: { _size?: { w: number; h: number } } } | null
+      const size = element?._fullLayout?._size
+      return markerOverlay({
+        matches,
+        matching: !!tolerance,
+        x,
+        y,
+        xRange: this.xRange,
+        yRange: [-this.yRangeMax, this.yRangeMax],
+        widthPx: size?.w ?? this.actualPlotWidth - 80,
+        heightPx: size?.h ?? this.plotHeight - (this.args.title ? 50 : 20) - 50,
+        textWidth: (text, fontSize) => canvasTextWidth(text, fontSize),
+      })
+    },
     topPeakAnnotations(): Partial<Plotly.Annotations>[] {
       if (!this.topPeaks.on) return []
       const element = document.getElementById(this.id) as unknown as { _fullLayout?: { _size?: { w: number; h: number } } } | null
@@ -586,6 +629,8 @@ export default defineComponent({
       const heightPx = (size?.h ?? this.plotHeight - (this.args.title ? 50 : 20) - 50) / 2
       const own = new Set(this.args.peakLabels ? this.labels.labels.map((label) => label.x) : [])
       const color = this.theme?.textColor || '#262730'
+      // Top-spectrum peaks of an x marker keep the marker's label
+      const markerPeaks = new Set(this.markerMatches().map((m) => m.index))
       const side = (data: SideData | undefined, below: boolean): Partial<Plotly.Annotations>[] => {
         if (!data) return []
         const placed = this.topPeaks.annotations({
@@ -596,7 +641,7 @@ export default defineComponent({
           widthPx,
           heightPx,
           textWidth: (text, fontSize) => canvasTextWidth(text, fontSize),
-          skip: (i) => !!data.annotations?.[i] || own.has(data.x[i]),
+          skip: (i) => !!data.annotations?.[i] || own.has(data.x[i]) || (!below && markerPeaks.has(i)),
           color,
         })
         return below ? mirrorBelow(placed) : placed
@@ -642,7 +687,14 @@ export default defineComponent({
         ...this.buildAnnotationShapes(this.annotationBoxDataBottom, 'bottom'),
       ]
       const measureOverlay = this.buildMeasureOverlay()
-      const shapes = [...this.windowLayer.shapes, ...stickShapes, ...labelShapes, ...measureOverlay.shapes]
+      const markers = this.markerLayer()
+      const shapes = [
+        ...this.windowLayer.shapes,
+        ...markers.shapes,
+        ...stickShapes,
+        ...labelShapes,
+        ...measureOverlay.shapes,
+      ]
 
       // Marker traces give us click events (the shapes alone don't)
       const traces: Partial<Plotly.PlotData>[] = [
@@ -716,6 +768,7 @@ export default defineComponent({
         ...this.buildLabelOverlay(),
         ...this.topPeakAnnotations(),
         ...this.windowLayer.annotations,
+        ...markers.annotations,
       ]
 
       const layout: Partial<Plotly.Layout> = {
@@ -1031,7 +1084,14 @@ export default defineComponent({
         ...this.buildAnnotationShapes(this.annotationBoxDataBottom, 'bottom'),
       ]
       const measureOverlay = this.buildMeasureOverlay()
-      const shapes = [...this.windowLayer.shapes, ...stickShapes, ...labelShapes, ...measureOverlay.shapes]
+      const markers = this.markerLayer()
+      const shapes = [
+        ...this.windowLayer.shapes,
+        ...markers.shapes,
+        ...stickShapes,
+        ...labelShapes,
+        ...measureOverlay.shapes,
+      ]
 
       const titleAnnotations: Partial<Plotly.Annotations>[] = [
         ...(this.args.titleTop
@@ -1071,6 +1131,7 @@ export default defineComponent({
         ...this.buildLabelOverlay(),
         ...this.topPeakAnnotations(),
         ...this.windowLayer.annotations,
+        ...markers.annotations,
       ]
 
       void Plotly.relayout(this.id, { shapes, annotations }).then(() => this.showKeyTip())

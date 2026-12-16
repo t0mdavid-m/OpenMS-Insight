@@ -70,6 +70,7 @@ class ProteinStructureView(ProteinSequenceView):
         viewer_height: int = 480,
         float_precision: str = "float64",
         image_format: str | None = None,
+        svg_filename: str | None = None,
         **kwargs,
     ):
         """
@@ -107,9 +108,14 @@ class ProteinStructureView(ProteinSequenceView):
                 or 'webp'. None (default) follows
                 ``openms_insight.set_image_format()`` (default 'svg') when the
                 component is drawn. Render-time only: not part of the cache.
+            svg_filename: File name (without extension) of the image
+                download (default: the title). Render-time only: not part of
+                the cache.
             **kwargs: Additional configuration options.
         """
         self._empty_message = empty_message
+        # Render-time: the name of the image download (default: the accession)
+        self._structure_filename = svg_filename
         self._viewer_height = viewer_height
         # Structure shown with the next render (set per render, not cached)
         self._structure: dict[str, Any] | None = None
@@ -257,4 +263,8 @@ class ProteinStructureView(ProteinSequenceView):
                 "structureUploads": self._structure_handler is not None,
             }
         )
+        # The sequence view's default name ("sequence") does not fit a structure
+        args.pop("svgFilename", None)
+        if self._structure_filename:
+            args["svgFilename"] = self._structure_filename
         return args

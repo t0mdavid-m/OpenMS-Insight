@@ -758,7 +758,7 @@ export default defineComponent({
     /** The 3D scene is a WebGL canvas, with no vector form: SVG is saved as PNG. */
     async downloadImage(): Promise<void> {
       if (this.viewer === undefined) return
-      const name = this.structure?.accession ?? 'structure'
+      const name = this.args.svgFilename || this.structure?.accession || 'structure'
       const image = await convertRaster(this.viewer.pngURI(), this.rasterFormat)
       saveImage(image.url, imageFileName(name, image.format))
     },

@@ -11,6 +11,8 @@
     <PlotToolbar :plot-id="id" :tools="toolbarTools" :stepper="args.stepper" :settings="args.toolbarSettings" />
     <div :id="id" class="plot-container" :style="{ minHeight: `${layout.height}px` }"></div>
     <MeasureHint v-if="args.measure" :measure="measure" />
+    <MeasureHint v-if="args.peakLabels" :measure="labels" />
+    <PeakLabelEditor v-if="args.peakLabels" :labels="labels" :position="labelEditorPosition" />
     <PeakHoverTip
       :tip="hover.tip"
       :color="theme?.textColor || '#262730'"
@@ -56,12 +58,15 @@ import { canvasTextWidth, useTopPeakLabels } from '@/composables/useTopPeakLabel
 import { useZoomState } from '@/composables/useZoomState'
 import { MEASURE_CHARGES, pointsKey } from '@/utils/measure'
 import MeasureHint from './MeasureHint.vue'
+import { plotPointPosition, usePeakLabels } from '@/composables/usePeakLabels'
+import PeakLabelEditor from './PeakLabelEditor.vue'
 import PeakHoverTip from './PeakHoverTip.vue'
 import { stepIndex, usePeakHover, xOrder } from '@/composables/usePeakHover'
 import { readableTextOn } from '@/utils/appTheme'
 import { imageFormatOf } from '@/utils/imageExport'
 import { downloadTool } from '@/utils/plotlyDownload'
 import { TOOLBAR_HEIGHT, type PlotTool, type ToolIcon } from '@/utils/plotTools'
+import { markerDots, markerOverlay, markerTools, matchMarkers, sortedByX, type MarkerMatch, type MarkerOverlay } from '@/utils/xMarkers'
 import PlotToolbar from './PlotToolbar.vue'
 
 type Mode = 'deconvolved' | 'annotated' | 'ladder' | 'ladder-annotated'
@@ -211,7 +216,7 @@ let plotIdCounter = 0
 
 export default defineComponent({
   name: 'PlotlyDeconvolvedSpectrum',
-  components: { MeasureHint, PeakHoverTip, PlotToolbar },
+  components: { MeasureHint, PeakLabelEditor, PeakHoverTip, PlotToolbar },
   props: {
     args: {
       type: Object as PropType<DeconvolvedSpectrumComponentArgs>,
@@ -226,6 +231,7 @@ export default defineComponent({
     const streamlitDataStore = useStreamlitDataStore()
     const selectionStore = useSelectionStore()
     const measure = useMeasure(() => !!props.args.measure)
+    const labels = usePeakLabels(() => !!props.args.peakLabels)
     const pinZoom = usePinZoom(() => !!props.args.keepZoom)
     const zoom = useZoomState(() => props.args.zoomIdentifier)
     const navigation = useXNavigation()
@@ -235,7 +241,7 @@ export default defineComponent({
       () => !!props.args.showTopPeakLabels,
       () => `show the ${props.args.view === 'annotated' ? 'm/z' : 'mass'} of the most intense peaks in view`,
     )
-    return { streamlitDataStore, selectionStore, measure, pinZoom, zoom, hover, zoomStamp: zoom.stamp, navigation, topPeaks, uniqueId: `deconv-spectrum-${++plotIdCounter}` }
+    return { streamlitDataStore, selectionStore, measure, labels, pinZoom, zoom, hover, zoomStamp: zoom.stamp, navigation, topPeaks, uniqueId: `deconv-spectrum-${++plotIdCounter}` }
   },
   data() {
     return {
@@ -250,6 +256,10 @@ export default defineComponent({
       drilledDown: false,
       /** The mass the arrow keys picked, whose read-out shows until the mouse moves. */
       keyTipIndex: undefined as number | undefined,
+      // The Markers button hides the x markers (x_markers) and shows them again
+      markersShown: true as boolean,
+      /** Where the text box of the label being written sits (peak labels). */
+      labelEditorPosition: null as { left: number; top: number } | null,
     }
   },
   computed: {
@@ -265,7 +275,9 @@ export default defineComponent({
       const tools: PlotTool[] = [
         ...this.pinZoom.tools(),
         ...this.measure.tools(this.measureTitle),
+        ...this.labels.tools(),
         ...this.topPeaks.tools(),
+        ...this.markerTools,
         {
           id: 'annotations',
           group: 'show',
@@ -977,6 +989,9 @@ export default defineComponent({
       ]
       if (this.envelopeTrace) traces.push(this.envelopeTrace)
       if (this.annotationsVisible) traces.push(...this.annotationData.traces)
+      // Dots on the peaks of the x markers (x_markers), drawn on top
+      const dots = markerDots(this.markerMatches, this.xColumnValues, this.yColumnValues)
+      if (dots) traces.push(dots)
       return traces
     },
     fragmentColors(): Record<FragmentKind, string> {
@@ -1071,14 +1086,20 @@ export default defineComponent({
         shapes: [
           ...this.isolationWindowShapes,
           ...this.annotationData.shapes,
+          ...this.markerLayer.shapes,
           ...this.measureOverlay.shapes,
         ],
         annotations: [
           ...this.isolationWindowAnnotations,
           ...this.fragmentLabelAnnotations,
           ...this.annotationData.annotations,
+          ...this.markerLayer.annotations,
           ...this.topPeakAnnotations,
           ...this.measureOverlay.annotations,
+          ...this.labels.overlay({
+            color: this.theme?.textColor || '#262730',
+            background: this.theme?.backgroundColor || 'white',
+          }),
         ],
       }
     },
@@ -1093,6 +1114,11 @@ export default defineComponent({
       const height = (this.args.height || 400) - TOOLBAR_HEIGHT
       const mask = this.annotationsVisible ? (this.isMzMode ? this.highlightedMzPos : this.highlightedMassPos) : []
       const kinds = this.fragmentKindPos
+      // Peaks carrying one of your labels keep only that label
+      const own = new Set(this.args.peakLabels ? this.labels.labels.map((label) => label.x) : [])
+      // ... and peaks of an x marker keep the marker's label
+      const markerPeaks = new Set(this.markerMatches.map((m) => m.index))
+      const xs = this.xColumnValues
       return this.topPeaks.annotations({
         x: this.xColumnValues,
         y: this.yColumnValues,
@@ -1101,8 +1127,40 @@ export default defineComponent({
         widthPx: size?.w ?? (element?.clientWidth ?? 800) - 160,
         heightPx: size?.h ?? height - 180,
         textWidth: (text, fontSize) => canvasTextWidth(text, fontSize),
-        skip: (i) => !!mask[i] || !!kinds[i],
+        skip: (i) => !!mask[i] || !!kinds[i] || own.has(xs[i]) || markerPeaks.has(i),
         color: this.theme?.textColor || '#262730',
+      })
+    },
+    /** The x markers with their colour and matched mass or peak. */
+    markerMatches(): MarkerMatch[] {
+      const markers = this.args.xMarkers
+      if (!this.markersShown || !markers || markers.length === 0 || !this.isDataReady) return []
+      const xs = this.xColumnValues
+      const tolerance = this.args.xMarkerTolerance
+      return matchMarkers(markers, xs, this.yColumnValues, tolerance ? sortedByX(xs) : [], tolerance)
+    },
+    /** Guides and labels of the x markers in view. */
+    markerLayer(): MarkerOverlay {
+      if (this.markerMatches.length === 0) return { shapes: [], annotations: [] }
+      const element = document.getElementById(this.id) as unknown as { clientWidth?: number; _fullLayout?: { _size?: { w: number; h: number } } } | null
+      const size = element?._fullLayout?._size
+      const height = (this.args.height || 400) - TOOLBAR_HEIGHT
+      return markerOverlay({
+        matches: this.markerMatches,
+        matching: !!this.args.xMarkerTolerance,
+        x: this.xColumnValues,
+        y: this.yColumnValues,
+        xRange: this.xRange,
+        yRange: this.yRange,
+        widthPx: size?.w ?? (element?.clientWidth ?? 800) - 160,
+        heightPx: size?.h ?? height - 180,
+        textWidth: (text, fontSize) => canvasTextWidth(text, fontSize),
+      })
+    },
+    /** The Markers switch, only for a plot with x markers. */
+    markerTools(): PlotTool[] {
+      return markerTools(this.args.xMarkers, this.markersShown, () => {
+        this.markersShown = !this.markersShown
       })
     },
     /**
@@ -1147,6 +1205,10 @@ export default defineComponent({
     'topPeaks.on'() {
       this.requestGraph()
     },
+    // Markers button: x markers hidden or shown again
+    markersShown() {
+      this.requestGraph()
+    },
     // A zoom set from Python (a saved view opened)
     zoomStamp() {
       if (this.applyIncomingZoom()) this.requestGraph()
@@ -1154,20 +1216,26 @@ export default defineComponent({
     measureKey: {
       handler(key: string) {
         this.measure.setDataKey(key)
+        this.labels.setDataKey(key)
       },
       immediate: true,
     },
     // Measurements added or removed: redraw the overlay only. The height goes
     // along, or the relayout autosizes the figure to its container
     'measure.revision'() {
-      if (!this.isDataReady) return
-      const element = document.getElementById(this.id)
-      if (!element || !(element as unknown as { _fullLayout?: unknown })._fullLayout) return
-      void Plotly.relayout(element, {
-        shapes: this.layout.shapes,
-        annotations: this.layout.annotations,
-        height: this.layout.height,
-      })
+      this.relayoutOverlays()
+    },
+    // Labels added, changed or removed, or the text box opened or closed
+    'labels.revision'() {
+      this.relayoutOverlays()
+      this.placeLabelEditor()
+    },
+    // One click tool at a time
+    'measure.mode'(on: boolean) {
+      if (on) this.labels.stop()
+    },
+    'labels.mode'(on: boolean) {
+      if (on && this.measure.mode) this.measure.toggle()
     },
     'streamlitDataStore.allDataForDrawing.plotData': {
       handler() {
@@ -1480,10 +1548,45 @@ export default defineComponent({
         })
       })
     },
+    /** Index of the mass or peak nearest to x along the axis. */
+    nearestIndex(x: number | undefined): number | undefined {
+      const xs = this.xColumnValues
+      if (typeof x !== 'number' || xs.length === 0) return undefined
+      let nearest = 0
+      for (let i = 1; i < xs.length; i++) {
+        if (Math.abs(xs[i] - x) < Math.abs(xs[nearest] - x)) nearest = i
+      }
+      return nearest
+    },
+    /** Redraw the overlays only (measurements, labels). The height goes along,
+     * or the relayout autosizes the figure to its container */
+    relayoutOverlays(): void {
+      if (!this.isDataReady) return
+      const element = document.getElementById(this.id)
+      if (!element || !(element as unknown as { _fullLayout?: unknown })._fullLayout) return
+      void Plotly.relayout(element, {
+        shapes: this.layout.shapes,
+        annotations: this.layout.annotations,
+        height: this.layout.height,
+      })
+    },
+    /** Put the label text box over the peak being labelled. */
+    placeLabelEditor(): void {
+      const draft = this.labels.draft
+      this.labelEditorPosition = draft
+        ? plotPointPosition(document.getElementById(this.id), this.$refs.root as HTMLElement | null, draft.x, draft.y)
+        : null
+    },
     onPlotClick(eventData: { points?: Array<{ x: number }>; event?: MouseEvent }): void {
       // The mass or peak the read-out shows, so a click selects what is shown
       const shown = eventData.event ? this.hover.indexAt(eventData.event) : undefined
       if (shown !== undefined) eventData = { points: [{ x: this.xColumnValues[shown] }] }
+      // In label mode a click opens the text box for the nearest mass or peak
+      if (this.labels.active) {
+        const index = this.nearestIndex(eventData.points?.[0]?.x)
+        if (index !== undefined) this.labels.pick({ x: this.xColumnValues[index], y: this.yColumnValues[index] })
+        return
+      }
       // In measure mode a click picks the nearest mass or peak, not a selection
       if (this.measure.active) {
         const x = eventData.points?.[0]?.x
@@ -1522,7 +1625,7 @@ export default defineComponent({
     onKeydown(event: KeyboardEvent): void {
       if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
       if (event.ctrlKey || event.metaKey || event.altKey) return
-      if (!this.steppable || this.measure.active) return
+      if (!this.steppable || this.measure.active || this.labels.draft) return
       const current = this.selectedMassIndex
       if (current === undefined || current < 0 || current >= this.MassValues.length) return
       event.preventDefault()
@@ -1607,6 +1710,9 @@ export default defineComponent({
       }))
       this.bindStickClicks(element)
       this.measure.bindLabelClicks(element)
+      // In label mode a click on one of your labels opens it for changing
+      this.labels.bindLabelClicks(element)
+      this.placeLabelEditor()
       this.pinZoom.bind(element)
       // The wheel zooms x only, Shift + wheel and the middle button pan x
       this.navigation.bind(element, {
