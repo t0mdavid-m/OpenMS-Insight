@@ -233,6 +233,7 @@ class DeconvolvedSpectrum(BaseComponent):
         # Groups of raw peaks coloured and labelled (set per render, not cached)
         self._peak_groups: list[dict[str, Any]] | None = None
         self._peak_group_legend: list[dict[str, str]] | None = None
+        self._peak_group_identifier: str | None = None
 
         # Render-time options, kept out of the cache config (see core/measure.py)
         self._measure = validate_measure(measure)
@@ -317,6 +318,7 @@ class DeconvolvedSpectrum(BaseComponent):
         self._isolation_window = None
         self._peak_groups = None
         self._peak_group_legend = None
+        self._peak_group_identifier = None
 
     def _data_columns(self) -> list[str]:
         """Columns this view draws from (filter columns are added separately)."""
@@ -519,6 +521,7 @@ class DeconvolvedSpectrum(BaseComponent):
         self,
         groups: list[dict[str, Any]] | None,
         legend: list[tuple[str, str]] | None = None,
+        identifier: str | None = None,
     ) -> "DeconvolvedSpectrum":
         """
         Colour and label groups of raw peaks in the m/z views for the next render.
@@ -526,23 +529,36 @@ class DeconvolvedSpectrum(BaseComponent):
         A group is typically the charge states of one mass. Each group is a dict:
 
         - ``mzs``: m/z of its peaks; each is matched to the nearest drawn peak
-          within 10 ppm (a peak taken by an earlier group stays with it).
-        - ``label``: text above the tallest peak of the group in view.
+          within 10 ppm. Groups may share peaks: a shared peak takes the
+          colour of the first group, or of the selected one.
+        - ``label``: text above the tallest peak of the group in view, or
+          above its ``anchor_mz`` peak.
         - ``color``: colour of its peaks and label.
         - ``charges`` (optional): charge of each peak, written above the other
           peaks and after the label.
         - ``hover`` (optional): read-out of the group's peaks, else the label.
         - ``image`` (optional): a picture above the label, as an image URL or
           a ``data:`` URI (an SVG, for example).
+        - ``anchor_mz`` (optional): the peak that carries the label and the
+          picture while it is in view, instead of the tallest one.
+        - ``id`` (optional): what a click on the group writes to
+          ``identifier``; its position in the list when left out.
 
-        Labels that would overlap the label of a more intense group are left
-        out until the user zooms in. The groups are drawn while the annotations
+        A label that would overlap another one is lifted above it, with a
+        dotted line down to its peak; one that no longer fits below the top of
+        the plot is left out until the user zooms in. With ``identifier``, a
+        click on a peak or a label of a group selects it (a click on a peak
+        several groups share steps through them, a click on the selected
+        group clears it); the selected group is drawn thicker and the others
+        are dimmed. The groups are drawn while the annotations
         are shown, in ``'annotated'`` and in ``'ladder'`` drilled down.
 
         Args:
             groups: The groups. None or an empty list clears them.
             legend: ``(label, color)`` pairs drawn as swatches above the plot,
                 saying what the colours mean.
+            identifier: Selection identifier a click on a group sets to its
+                ``id``. The group whose ``id`` it holds is shown selected.
 
         Returns:
             Self for method chaining.
@@ -565,6 +581,12 @@ class DeconvolvedSpectrum(BaseComponent):
             for key in ("hover", "image"):
                 if group.get(key):
                     entry[key] = str(group[key])
+            if group.get("anchor_mz") is not None:
+                entry["anchorMz"] = float(group["anchor_mz"])
+            group_id = group.get("id", len(cleaned))
+            entry["id"] = (
+                group_id if isinstance(group_id, (int, str)) else str(group_id)
+            )
             cleaned.append(entry)
         self._peak_groups = cleaned or None
         self._peak_group_legend = (
@@ -572,6 +594,7 @@ class DeconvolvedSpectrum(BaseComponent):
             if legend and cleaned
             else None
         )
+        self._peak_group_identifier = identifier if cleaned else None
         return self
 
     def set_fragment_matches_identifier(
@@ -616,6 +639,8 @@ class DeconvolvedSpectrum(BaseComponent):
             args["peakGroups"] = self._peak_groups
             if self._peak_group_legend:
                 args["peakGroupLegend"] = self._peak_group_legend
+            if self._peak_group_identifier:
+                args["peakGroupIdentifier"] = self._peak_group_identifier
         if self._fragment_matches_identifier:
             args["fragmentMatchesIdentifier"] = self._fragment_matches_identifier
             # The spectrum is told apart by its first filter column, which is

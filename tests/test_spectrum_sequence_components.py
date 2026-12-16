@@ -550,16 +550,38 @@ class TestDeconvolvedSpectrum:
                 "color": "#123456",
                 "charges": [11, 10],
                 "image": "data:image/svg+xml;base64,AA==",
+                "id": 0,
             },
-            {"mzs": [900.0], "label": "x", "color": "#E4572E", "hover": "one peak"},
+            {
+                "mzs": [900.0],
+                "label": "x",
+                "color": "#E4572E",
+                "hover": "one peak",
+                "id": 1,
+            },
         ]
         assert args["peakGroupLegend"] == [{"label": "Identified", "color": "#123456"}]
+        assert "peakGroupIdentifier" not in args
+
+        spectrum.set_peak_groups(
+            [
+                {"mzs": [1000.0, 1100.5], "anchor_mz": 1100.5, "id": "dimer"},
+                {"mzs": [1000.0], "id": ("not", "plain")},
+            ],
+            identifier="complex",
+        )
+        args = spectrum._get_component_args()
+        assert args["peakGroupIdentifier"] == "complex"
+        assert args["peakGroups"][0]["anchorMz"] == 1100.5
+        assert args["peakGroups"][0]["id"] == "dimer"
+        assert args["peakGroups"][1]["id"] == "('not', 'plain')"
 
         with pytest.raises(ValueError, match="one charge per m/z"):
             spectrum.set_peak_groups([{"mzs": [1.0, 2.0], "charges": [1]}])
         spectrum.set_peak_groups(None, legend=[("Identified", "#123456")])
         args = spectrum._get_component_args()
         assert "peakGroups" not in args and "peakGroupLegend" not in args
+        assert "peakGroupIdentifier" not in args
 
     def test_deconvolved_view_needs_no_peaks(self, mock_streamlit, temp_cache_dir):
         data = pl.LazyFrame(

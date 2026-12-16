@@ -69,9 +69,11 @@
             </tr>
             <tr :class="[rowClass(r, i), narrow ? 'top' : '']">
               <td class="c">
-                <template v-for="(c, k) in r.copies" :key="k">
-                  <span v-if="copyTotal(r) > 8" class="dn" :style="{ color: c[2] }">{{ c[1] }}●</span>
-                  <template v-else>
+                <svg v-if="copyTotal(r) > RING_FROM" class="ring" width="26" height="26" viewBox="0 0 26 26">
+                  <circle v-for="(u, k) in ringOf(r)" :key="k" :cx="u.x" :cy="u.y" :r="u.r" :fill="u.color" />
+                </svg>
+                <template v-else>
+                  <template v-for="(c, k) in r.copies" :key="k">
                     <span v-for="n in c[1]" :key="n" class="d" :style="{ background: c[2] }"></span>
                   </template>
                 </template>
@@ -265,6 +267,8 @@ import {
   chanceText,
   compositionText,
   fmt,
+  RING_FROM,
+  ringUnits,
   shiftedMz,
   signed,
   windowGap,
@@ -297,7 +301,7 @@ export default defineComponent({
   },
   setup() {
     const streamlitDataStore = useStreamlitDataStore()
-    return { streamlitDataStore, SPEC_H }
+    return { streamlitDataStore, SPEC_H, RING_FROM }
   },
   data() {
     return {
@@ -374,7 +378,10 @@ export default defineComponent({
           this.allChips = {}
         }
         this.picks = {}
-        this.selected = next?.selected ?? null
+        const selected = next?.selected ?? null
+        // A row picked elsewhere (on a spectrum) opens its tab
+        if (JSON.stringify(selected) !== JSON.stringify(this.selected)) this.tab = null
+        this.selected = selected
         this.$nextTick(() => Streamlit.setFrameHeight())
       },
       immediate: true,
@@ -449,6 +456,9 @@ export default defineComponent({
     },
     copyTotal(r: OligomerRow): number {
       return r.copies.reduce((a, c) => a + c[1], 0)
+    },
+    ringOf(r: OligomerRow): { x: number; y: number; r: number; color: string }[] {
+      return ringUnits(r.copies, 26)
     },
     // Isolation window axis: the window with 1.5 m/z on each side
     wx(v: number | null): number {
@@ -594,9 +604,8 @@ tr.sub td {
   margin-right: 2px;
   vertical-align: middle;
 }
-.dn {
-  font-weight: 700;
-  margin-right: 6px;
+.ring {
+  vertical-align: middle;
 }
 .mono,
 .pill,

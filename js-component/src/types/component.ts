@@ -630,6 +630,8 @@ export interface DeconvolvedSpectrumComponentArgs extends BaseComponentArgs, Mea
   peakGroups?: PeakGroup[] | null
   /** Swatches drawn above the plot, one per colour the peak groups use */
   peakGroupLegend?: { label: string; color: string }[] | null
+  /** Selection identifier a click on a peak group sets to the group's id */
+  peakGroupIdentifier?: string | null
   /** Identifier a ProteinSequenceView writes its matched fragment ions to */
   fragmentMatchesIdentifier?: string | null
   /** Data column whose value tells this spectrum apart (FragmentMatches.spectrum) */
@@ -650,6 +652,10 @@ export interface PeakGroup {
   hover?: string | null
   /** Picture (an image URL, a data: URI too) above the label */
   image?: string | null
+  /** Peak that carries the label and picture while in view, else the tallest */
+  anchorMz?: number | null
+  /** Value a click on the group writes to peakGroupIdentifier */
+  id?: string | number | null
 }
 
 /** A fragment ion matched by a ProteinSequenceView, for spectra to mark. */

@@ -76,6 +76,26 @@ export function compositionText(copies: [string, number, string][]): string {
   return copies.map((c) => `${c[1]} ${c[0]}`).join(' + ')
 }
 
+/** Above this many subunits a composition is drawn as a ring of dots. */
+export const RING_FROM = 4
+
+/** The subunits of a composition as dots on a ring in a square of `size`
+ * pixels, coloured by protein, starting at the top and going clockwise. */
+export function ringUnits(
+  copies: [string, number, string][],
+  size: number,
+): { x: number; y: number; r: number; color: string }[] {
+  const colors = copies.flatMap((c) => Array(Math.max(0, c[1])).fill(c[2]) as string[])
+  const n = colors.length
+  const centre = size / 2
+  const r = Math.max(1.2, Math.min(3.5, (Math.PI * (centre - 4)) / n - 0.4))
+  const ring = centre - r - 1
+  return colors.map((color, i) => {
+    const a = (2 * Math.PI * i) / n - Math.PI / 2
+    return { x: +(centre + ring * Math.cos(a)).toFixed(2), y: +(centre + ring * Math.sin(a)).toFixed(2), r, color }
+  })
+}
+
 /** The m/z of a composition with the fit `pick` of its offset (null: none picked). */
 export function shiftedMz(row: OligomerRow, pick: number): number | null {
   const fit = pick >= 0 ? row.fits?.[pick] : undefined

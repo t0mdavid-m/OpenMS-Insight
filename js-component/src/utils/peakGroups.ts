@@ -15,6 +15,10 @@ export interface MatchedPeakGroup {
   peaks: number[]
   /** Charge of each of those peaks, when given */
   charges: (number | undefined)[]
+  /** Whether each of those peaks is not one of an earlier group too */
+  own: boolean[]
+  /** Drawn peak of the group's anchorMz, when it has one */
+  anchor?: number
 }
 
 /** Indices of the values, ordered by value. */
@@ -48,8 +52,8 @@ function nearest(values: number[], order: number[], target: number, ppm: number)
 }
 
 /**
- * The drawn peaks of each group. A peak claimed by an earlier group stays
- * with it; a group without any drawn peak is left out.
+ * The drawn peaks of each group. Groups may share peaks: `own` says which
+ * peaks no earlier group has. A group without any drawn peak is left out.
  */
 export function matchPeakGroups(groups: PeakGroup[], mzs: number[], ppm = PEAK_GROUP_PPM): MatchedPeakGroup[] {
   const order = orderOf(mzs)
@@ -58,17 +62,85 @@ export function matchPeakGroups(groups: PeakGroup[], mzs: number[], ppm = PEAK_G
   groups.forEach((group, index) => {
     const peaks: number[] = []
     const charges: (number | undefined)[] = []
+    const own: boolean[] = []
     ;(group.mzs ?? []).forEach((mz, k) => {
       if (!Number.isFinite(mz)) return
       const peak = nearest(mzs, order, mz, ppm)
-      if (peak === undefined || taken.has(peak)) return
-      taken.add(peak)
+      if (peak === undefined || peaks.includes(peak)) return
       peaks.push(peak)
       charges.push(group.charges?.[k] ?? undefined)
+      own.push(!taken.has(peak))
     })
-    if (peaks.length > 0) matched.push({ group, index, peaks, charges })
+    if (peaks.length === 0) return
+    peaks.forEach((peak) => taken.add(peak))
+    const anchorMz = group.anchorMz
+    const anchorPeak = typeof anchorMz === 'number' ? nearest(mzs, order, anchorMz, ppm) : undefined
+    matched.push({
+      group,
+      index,
+      peaks,
+      charges,
+      own,
+      anchor: anchorPeak !== undefined && peaks.includes(anchorPeak) ? anchorPeak : undefined,
+    })
   })
   return matched
+}
+
+/** The value a click on the group writes: its id, else its position. */
+export function peakGroupId(matched: MatchedPeakGroup): string | number {
+  const id = matched.group.id
+  return id === undefined || id === null ? matched.index : id
+}
+
+/**
+ * The group a click on `peak` selects: the next group holding the peak after
+ * the selected one, so repeated clicks on a shared peak step through its
+ * groups; null after the last one (the selection is cleared).
+ */
+export function groupAtPeak(
+  groups: MatchedPeakGroup[],
+  peak: number,
+  selected: string | number | null | undefined,
+): MatchedPeakGroup | null | undefined {
+  const holding = groups.filter((matched) => matched.peaks.includes(peak))
+  if (holding.length === 0) return undefined
+  const current = holding.findIndex((matched) => peakGroupId(matched) === selected)
+  if (current < 0) return holding[0]
+  return current + 1 < holding.length ? holding[current + 1] : null
+}
+
+/** A label box in pixels: centred on x, from bottom up to bottom + height. */
+export interface LabelBox {
+  x: number
+  bottom: number
+  width: number
+  height: number
+}
+
+/**
+ * Lifts each box, in the order given, above every box placed before it that
+ * it would overlap. Returns each box's bottom, or undefined for a box whose top
+ * would pass `top`.
+ */
+export function stackLabels(boxes: LabelBox[], top: number, gap = 2): (number | undefined)[] {
+  const placed: { x: number; width: number; bottom: number; top: number }[] = []
+  return boxes.map((box) => {
+    let bottom = box.bottom
+    let moved = true
+    while (moved) {
+      moved = false
+      for (const other of placed) {
+        const apart = Math.abs(other.x - box.x) >= (other.width + box.width) / 2
+        if (apart || bottom >= other.top + gap || bottom + box.height + gap <= other.bottom) continue
+        bottom = other.top + gap
+        moved = true
+      }
+    }
+    if (bottom + box.height > top) return undefined
+    placed.push({ x: box.x, width: box.width, bottom, top: bottom + box.height })
+    return bottom
+  })
 }
 
 /**
