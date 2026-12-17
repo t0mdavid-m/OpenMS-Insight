@@ -10,7 +10,7 @@ import polars as pl
 from ..core.registry import register_component
 from .protein_sequence_view import ProteinSequenceView
 
-STRUCTURE_STATUSES = ("ok", "missing", "unavailable")
+STRUCTURE_STATUSES = ("ok", "loading", "missing", "unavailable")
 
 
 @register_component("protein_structure_view")
@@ -171,8 +171,11 @@ class ProteinStructureView(ProteinSequenceView):
         Args:
             structure: None (nothing to show yet) or a dict with ``status``:
                 'ok' with ``format`` ('pdb' or 'cif') and ``data`` (the file's
-                text), or 'missing' / 'unavailable' with a ``message`` shown in
-                its place. Optional: ``accession`` (names the PNG download),
+                text); 'loading' while the structure is being fetched, drawn as
+                a loading bar with ``message`` (what is loading) and
+                ``progress`` (0 to 1; leave it out when the size is not known
+                yet, for a bar that runs without end); or 'missing' /
+                'unavailable' with a ``message`` shown in its place. Optional: ``accession`` (names the PNG download),
                 ``label`` (source line below the viewer), ``url`` (links the
                 label), ``source`` ('upload' shows the remove button),
                 ``upload_error`` (why the last upload was rejected),
@@ -192,6 +195,15 @@ class ProteinStructureView(ProteinSequenceView):
             if status == "ok" and structure.get("format") not in ("pdb", "cif"):
                 raise ValueError(
                     "a structure with status 'ok' needs format 'pdb' or 'cif'"
+                )
+            progress = structure.get("progress")
+            if (
+                status == "loading"
+                and progress is not None
+                and not (isinstance(progress, (int, float)) and 0 <= progress <= 1)
+            ):
+                raise ValueError(
+                    "a loading structure's progress must be between 0 and 1"
                 )
             sources = structure.get("sources")
             if sources is not None and not all(
