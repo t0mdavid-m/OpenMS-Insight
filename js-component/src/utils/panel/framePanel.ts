@@ -631,13 +631,6 @@ export class FramePanel {
     this.update({ floating })
   }
 
-  /** Bring a floating view to the front. */
-  private raise(key: string): void {
-    const floating = this.arrangement.floating
-    if (floating[floating.length - 1] === key) return
-    this.update({ floating: [...floating.filter((k) => k !== key), key] })
-  }
-
   /** A floating view becomes the view; the view floats where it was. */
   private floatToMain(key: string): void {
     const old = this.current

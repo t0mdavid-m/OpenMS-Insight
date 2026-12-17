@@ -657,7 +657,7 @@ Full screen has three view modes, chosen in the bar at the top:
 **▣ Floating** in the bar (alone and side by side) lists the views linked to the
 large one; each one ticked floats over the screen as a window. Drag a window by its
 title to move it and by its corner to resize it, **Main** swaps it with the large
-view, **✕** closes it. A window clicked or moved comes to the front.
+view, **✕** closes it. A window moved or resized comes to the front.
 
 Selections work in every mode as on the page. **Reset** restores the first
 arrangement. The mode and the arrangement are kept per panel for the browser
