@@ -399,7 +399,7 @@ export class FramePanel {
     const onPointer = (event: PointerEvent): void => {
       if (!this.menuOpen) return
       const target = event.target as HTMLElement | null
-      if (target?.closest('.ip-menu, [data-testid="panel-floating"]')) return
+      if (target?.closest('.ip-menu, [data-testid="panel-windows"]')) return
       this.menuOpen = false
       this.render()
     }
@@ -830,31 +830,31 @@ html.insight-panel-dragging iframe[${TILE_ATTRIBUTE}] { pointer-events: none !im
     }
   }
 
-  /** The menu of linked views to float over the view. */
+  /** The Linked windows menu: linked views to open as windows over the view. */
   private floatingMenu(bar: HTMLElement, ui: HTMLElement): void {
     const candidates = this.tiles.filter((t) => t.info.key !== this.current)
     const count = this.floatingKeys().length
     const toggle = this.button(
-      `▣ Floating${count ? ` (${count})` : ''} ▾`,
+      `▣ Linked windows${count ? ` (${count})` : ''} ▾`,
       candidates.length
-        ? 'Choose linked views to float over this one'
+        ? 'Open linked views as windows over this one'
         : 'No other view on the page is linked to this one',
       () => {
         this.menuOpen = !this.menuOpen
         this.render()
       },
-      { pressed: this.menuOpen, disabled: candidates.length === 0, testId: 'panel-floating' },
+      { pressed: this.menuOpen, disabled: candidates.length === 0, testId: 'panel-windows' },
     )
     bar.appendChild(toggle)
     if (!this.menuOpen || candidates.length === 0) return
     const menu = this.el('div', 'ip-menu')
-    menu.dataset.testid = 'panel-floating-menu'
+    menu.dataset.testid = 'panel-windows-menu'
     menu.appendChild(this.el('div', 'ip-menu-title', 'Linked views'))
     for (const tile of candidates) {
       const on = this.arrangement.floating.includes(tile.info.key)
       const item = this.button(
         `${on ? '☑' : '☐'} ${tile.info.title}`,
-        `${on ? 'Close' : 'Float'} ${tile.info.title}`,
+        `${on ? 'Close' : 'Open'} ${tile.info.title} as a window`,
         () => this.toggleFloating(tile.info.key),
       )
       item.classList.add('ip-menu-item')
