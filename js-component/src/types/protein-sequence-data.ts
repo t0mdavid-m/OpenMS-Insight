@@ -23,6 +23,22 @@ export type SequenceData = {
   edited?: boolean | null
 }
 
+// What the ProForma identifier holds: a request of the app or of the view's
+// dialog ('app', 'dialog'; n counts them up) or what the view shows ('view',
+// n: the request it answers). An app may also write a plain string.
+export type ProFormaLink = { text: string; by: 'app' | 'dialog' | 'view'; n: number }
+
+// The app's ProForma (proformaIdentifier) as pyOpenMS read it on the Python
+// side: modifications are spans of residues (start == end: one residue; -1 the
+// N-terminus, the sequence length the C-terminus), or an error to show.
+export type ProFormaRead = {
+  text: string
+  error?: string
+  sequence?: string
+  fixed_ids?: string[]
+  modifications?: { start: number; end: number; mass: number; label: string }[]
+}
+
 // What an edit of an identification writes to editIdentifier. 'edit' starts
 // editing the search result, 'reset' goes back to it, 'update' carries the
 // edited sequence and modifications (positions in `sequence`, start == end;
@@ -96,6 +112,8 @@ export type FragmentSettings = {
   tolerance : number
   // 'ppm' (default) or 'Da'
   tolerance_unit? : string | null
+  // false: start with truncated termini marked by a break line labelled with their positions (count and residues on hover)
+  show_truncations? : boolean | null
   // Ion series: a b c x y z and the variants a• x• y-1 z• (also a+1, x+1, z+1)
   ion_types? : string[] | null
   // Fragmentation method choosing the ion series when ion_types is not given:

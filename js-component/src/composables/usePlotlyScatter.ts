@@ -12,7 +12,7 @@
 import { ref, computed, type Ref, type ComputedRef } from 'vue'
 import type Plotly from 'plotly.js-dist-min'
 import { plotly } from '@/plotly/current'
-import { Streamlit, type Theme } from 'streamlit-component-lib'
+import { useHost, type Theme } from '@/host'
 import { useStreamlitDataStore } from '@/stores/streamlit-data'
 import { useSelectionStore } from '@/stores/selection'
 import { imageFormatOf } from '@/utils/imageExport'
@@ -71,6 +71,7 @@ export interface PlotlyScatterReturn {
 }
 
 export function usePlotlyScatter(options: PlotlyScatterOptions): PlotlyScatterReturn {
+  const host = useHost()
   const {
     id, interactivity, getData, title, svgFilename, imageFormat, scrollZoom, narrowThreshold = 600, onSelect, onPointClick,
   } = options
@@ -203,7 +204,7 @@ export function usePlotlyScatter(options: PlotlyScatterOptions): PlotlyScatterRe
   }
 
   function updateFrameHeight(): void {
-    Streamlit.setFrameHeight()
+    host.setHeight()
   }
 
   return {
@@ -219,4 +220,25 @@ export function usePlotlyScatter(options: PlotlyScatterOptions): PlotlyScatterRe
     updateFrameHeight,
     selectionStore,
   }
+}
+
+/**
+ * Whether a row is the point a click selected: every interactivity identifier
+ * that holds a value matches the row's column, and at least one holds one.
+ * The plot draws such rows with the same ring a box or lasso selection gets.
+ */
+export function isClickedRow(
+  row: Record<string, unknown>,
+  interactivity: Record<string, string>,
+  state: Record<string, unknown>,
+): boolean {
+  let matched = false
+  for (const [identifier, column] of Object.entries(interactivity)) {
+    const value = state[identifier]
+    if (value === null || value === undefined) continue
+    if (row[column] === undefined) continue
+    if (String(row[column]) !== String(value)) return false
+    matched = true
+  }
+  return matched
 }

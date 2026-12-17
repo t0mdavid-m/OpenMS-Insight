@@ -2,11 +2,20 @@
 
 import logging
 import re
+from collections.abc import Callable
 from typing import Any
 
 import polars as pl
 
 from ..core.base import BaseComponent
+from ..core.excel_export import (
+    EXCEL_MAX_ROWS,
+    about_rows,
+    excel_available,
+    flatten_nested,
+    xlsx_payload,
+)
+from ..core.filter_presets import normalize_filter_presets, preset_expression
 from ..core.multi_select import (
     combine,
     filter_selection,
@@ -14,6 +23,7 @@ from ..core.multi_select import (
     selection_values,
 )
 from ..core.registry import register_component
+from ..core.session import get_session_store
 from ..preprocessing.filtering import compute_dataframe_hash
 
 # A spreadsheet reads a cell starting with one of these as a formula, so a value
@@ -78,6 +88,7 @@ _VUE_OPTION_KEYS = (
     "search",
     "search_placeholder",
     "numeric_filters",
+    "filter_presets",
     "fill_height",
     "fill_row",
     "row_overview",
@@ -88,6 +99,14 @@ _VUE_OPTION_KEYS = (
 _LAST_SELECTION_KEY = "_svc_table_last_selection"
 # Session state key for tracking last sort/filter state per table component
 _LAST_SORT_FILTER_KEY = "_svc_table_last_sort_filter"
+# Session state key for where the selected row was shown, per table component
+_LAST_ANCHOR_KEY = "_svc_table_last_anchor"
+# The row each table selected by itself on first load (default_row): it does
+# not hold the view, a row the user picks does
+_AUTO_SELECTION_KEY = "_svc_table_auto_selection"
+_USED_VIEW_KEY = "_svc_table_used_view"
+# Per table, the first row shown at the last render: a row clicked there is
+# selected without the rows around it moving
 
 
 @register_component("table")
@@ -160,10 +179,17 @@ class Table(BaseComponent):
         fill_row: bool = True,
         row_overview: bool | str = False,
         multi_select: dict[str, str] | None = None,
+        multi_select_shown: bool = False,
         search: bool | list[str] = False,
         search_placeholder: str | None = None,
         numeric_filters: dict[str, dict[str, Any]] | None = None,
+        filter_presets: list[dict[str, Any]] | None = None,
         keyboard_navigation: bool = True,
+        copy_row: bool = True,
+        collapse_columns: bool = True,
+        level: int | None = None,
+        level_identifier: str = "table_level",
+        export_info: dict[str, Any] | None = None,
         **kwargs,
     ):
         """
@@ -277,6 +303,10 @@ class Table(BaseComponent):
                 passing the table's filters, on all pages). The identifier holds
                 the sorted distinct values of the column over the checked rows,
                 or None. Independent of the clicked row (``interactivity``).
+            multi_select_shown: Show the check box column of ``multi_select``
+                from the start, for a table whose purpose is ticking rows (a
+                list of files to pick). False (the default) keeps it behind
+                the toolbar's toggle. Display-only.
             search: Show a search box in the toolbar. True searches the text
                 columns of ``column_definitions``; a list of column names
                 searches those columns instead (they need not be shown, e.g. a
@@ -297,6 +327,28 @@ class Table(BaseComponent):
                   the table's filters.
                 Example: {'q_value': {'op': '<=', 'suggestions': [0.01, 0.001]},
                 'peptides': {'op': '>=', 'suggestions': [2, 3], 'default': 2}}
+            filter_presets: Ready-made filters listed at the top of the filter
+                dialog, each switched on and off with a check box and counted
+                in the filter badge while on. A preset that is on keeps only
+                the rows matching all of its conditions; the filtering runs on
+                the server, over every row. Each entry is a dict:
+                - label: Check box label
+                - filters: Conditions, each {"column", "op", "value"} with op
+                  one of "==", "!=", "<=", ">=", "<", ">", "in", "not in".
+                  A single condition can be given as "column", "op" and
+                  "value" on the preset itself.
+                - help: Optional text shown below the check box
+                - default: Initial state (default: False)
+                - id: Optional key of its state (default: the label)
+                Example: [{'label': 'Hide decoys', 'column': 'is_decoy',
+                'op': '!=', 'value': True, 'default': True},
+                {'label': 'Confident PSMs', 'filters': [{'column': 'q_value',
+                'op': '<=', 'value': 0.01}, {'column': 'charge', 'op': '>=',
+                'value': 2}]}]
+            collapse_columns: Fold the columns that do not fit the width into
+                a row overview (default). False keeps every column and scrolls
+                the table sideways instead, which suits a narrow table whose
+                columns all matter. It does not affect the cache.
             keyboard_navigation: Step through the rows with the keyboard while
                 the table has focus (after a row was clicked, or tabbed to):
                 Up and Down select the previous and next row, Page Up and Page
@@ -306,6 +358,30 @@ class Table(BaseComponent):
                 for 200 ms, so holding a key down does not rerun the app for
                 every row it passes. False leaves the keys to the browser.
                 Display-only, so not part of the cache configuration.
+            level: Where the table sits in a chain of tables that narrow each
+                other, such as proteins (0), their peptides (1) and those
+                peptides' spectra (2). With a level, Enter or a double click on
+                a row selects it and moves the keyboard to the table one level
+                down, and Backspace moves it to the table one level up. The move
+                is written to ``level_identifier`` as ``{"go": "down" or "up",
+                "to": <level>, "from": <level>, "nonce": <ms>}``; a table with
+                that level in the same state takes the keyboard, so an app with
+                the levels on different views reads it to show the table it
+                goes to. None (the default) leaves Enter and Backspace alone.
+                Display-only, so not part of the cache configuration.
+            level_identifier: The state key the tables of one chain share for
+                these moves.
+            copy_row: Ctrl+C (Cmd+C) while the table has focus copies the
+                selected row: the shown columns' titles and the row's values
+                as two tab-separated lines, which paste into a spreadsheet as
+                a header and a row. Text selected in the table is copied as
+                usual. False leaves the keys to the browser. Display-only.
+            export_info: What the Excel download's "About" sheet says besides
+                the table, its sort, filters and search: ``{"Run": "Run 3",
+                "Search": "10 ppm, Trypsin/P"}``, one row per item, in this
+                order. The download menu offers Excel (.xlsx) next to CSV when
+                ``xlsxwriter`` is installed and the table is paginated on the
+                server. Not part of the cache configuration.
             **kwargs: Additional configuration options
         """
         self._column_definitions = column_definitions
@@ -321,6 +397,18 @@ class Table(BaseComponent):
         self._hidden_columns = list(hidden_columns or [])
         self._column_menu = bool(column_menu)
         self._keyboard_navigation = bool(keyboard_navigation)
+        self._copy_row = bool(copy_row)
+        self._multi_select_shown = bool(multi_select_shown)
+        self._collapse_columns = bool(collapse_columns)
+        if level is not None and (
+            isinstance(level, bool) or not isinstance(level, int) or level < 0
+        ):
+            raise ValueError(
+                f"level must be a whole number of 0 or more, not {level!r}"
+            )
+        self._level = level
+        self._level_identifier = str(level_identifier)
+        self._export_info = dict(export_info or {})
         self._reset_sort = bool(reset_sort)
         self._reset_sort_on = list(reset_sort_on or [])
         self._fill_height = bool(fill_height)
@@ -330,6 +418,8 @@ class Table(BaseComponent):
             if isinstance(row_overview, str) and row_overview
             else bool(row_overview)
         )
+        # Buttons per row (on_row_action): set per render, never cached
+        self._row_actions: dict[str, dict[str, Any]] = {}
         # Default pagination identifier based on cache_id
         self._pagination_identifier = pagination_identifier or f"{cache_id}_page"
         self._toggle_filters = self._normalize_toggle_filters(toggle_filters)
@@ -339,6 +429,7 @@ class Table(BaseComponent):
             self._search = bool(search)
         self._search_placeholder = search_placeholder
         self._numeric_filters = self._normalize_numeric_filters(numeric_filters)
+        self._filter_presets = normalize_filter_presets(filter_presets)
         self._range_filters = {k: list(v) for k, v in (range_filters or {}).items()}
         self._on_select = dict(on_select) if on_select else {}
         if reclick not in ("keep", "unhighlight", "deselect"):
@@ -391,6 +482,7 @@ class Table(BaseComponent):
             search=search,
             search_placeholder=search_placeholder,
             numeric_filters=numeric_filters,
+            filter_presets=filter_presets,
             **kwargs,
         )
         self._config.pop("multi_select", None)
@@ -500,6 +592,9 @@ class Table(BaseComponent):
                 if self._numeric_filters
                 else {}
             ),
+            **(
+                {"filter_presets": self._filter_presets} if self._filter_presets else {}
+            ),
         }
 
     def _restore_cache_config(self, config: dict[str, Any]) -> None:
@@ -528,6 +623,7 @@ class Table(BaseComponent):
         self._search = config.get("search", False)
         self._search_placeholder = config.get("search_placeholder")
         self._numeric_filters = config.get("numeric_filters") or {}
+        self._filter_presets = config.get("filter_presets") or []
         self._fill_height = config.get("fill_height", False)
         self._fill_row = config.get("fill_row", True)
         self._row_overview = config.get("row_overview", False)
@@ -642,6 +738,8 @@ class Table(BaseComponent):
                         value = value.item()
                     result[identifier] = value
 
+            if result:
+                self._remember_auto_selection(result)
             return result if result else None
 
         except Exception:
@@ -1007,11 +1105,22 @@ class Table(BaseComponent):
         # and the displayed columns, which is all Tabulator's own download sees).
         download_payload = None
         if download_request is not None:
-            download_payload = {
-                "request_id": download_request,
-                "filename": f"{self._title or self._cache_id}.csv",
-                "csv": csv_safe(self._order_export_columns(data.collect())).write_csv(),
-            }
+            rows = self._order_export_columns(data.collect())
+            if pagination_state.get("download_format") == "xlsx" and excel_available():
+                download_payload = self._xlsx_download(
+                    download_request,
+                    rows,
+                    sort_column,
+                    sort_dir,
+                    column_filters,
+                    search,
+                )
+            else:
+                download_payload = {
+                    "request_id": download_request,
+                    "filename": f"{self._title or self._cache_id}.csv",
+                    "csv": csv_safe(flatten_nested(rows)).write_csv(),
+                }
 
         data = project(data)
 
@@ -1026,6 +1135,10 @@ class Table(BaseComponent):
         navigate_to_page = None
         target_row_index = None
         go_to_not_found = False
+        # Whether the user (or a new selection) moved the view this render;
+        # if not, a selected row keeps its place while rows are added
+        view_moved = True
+        kept_offset = None
 
         if go_to_request:
             go_to_field = go_to_request.get("field")
@@ -1069,23 +1182,21 @@ class Table(BaseComponent):
         if self._interactivity and self._pagination:
             import json
 
-            import streamlit as st
+            session = get_session_store()
 
             # Initialize tracking dicts (per-component storage)
-            if _LAST_SELECTION_KEY not in st.session_state:
-                st.session_state[_LAST_SELECTION_KEY] = {}
-            if _LAST_SORT_FILTER_KEY not in st.session_state:
-                st.session_state[_LAST_SORT_FILTER_KEY] = {}
+            session.setdefault(_LAST_SELECTION_KEY, {})
+            session.setdefault(_LAST_SORT_FILTER_KEY, {})
 
-            component_key = self._cache_id  # Unique key for this table instance
+            # The table's own pagination slot, not its cache id: an app that
+            # rebuilds the cache when the data grows (a live view) gives each
+            # version its own cache id, and keyed by it every version saw the
+            # selection as new and jumped to its page, costing a rerun each time
+            component_key = self._pagination_identifier
 
             # Get PREVIOUS states (from last render)
-            last_selections = st.session_state[_LAST_SELECTION_KEY].get(
-                component_key, {}
-            )
-            last_sort_filter = st.session_state[_LAST_SORT_FILTER_KEY].get(
-                component_key, {}
-            )
+            last_selections = session[_LAST_SELECTION_KEY].get(component_key, {})
+            last_sort_filter = session[_LAST_SORT_FILTER_KEY].get(component_key, {})
 
             # Build CURRENT selection state
             current_selections = {}
@@ -1101,6 +1212,8 @@ class Table(BaseComponent):
             }
             if self._toggle_filters:
                 current_sort_filter["toggles"] = self._toggle_states(pagination_state)
+            if self._filter_presets:
+                current_sort_filter["presets"] = self._preset_states(pagination_state)
             if self._search:
                 current_sort_filter["search"] = search
 
@@ -1110,15 +1223,29 @@ class Table(BaseComponent):
 
             # CRITICAL: Update tracking state AFTER detecting changes
             # This prevents infinite loops: next render will see no change
-            st.session_state[_LAST_SELECTION_KEY][component_key] = current_selections
-            st.session_state[_LAST_SORT_FILTER_KEY][component_key] = current_sort_filter
+            session[_LAST_SELECTION_KEY][component_key] = current_selections
+            session[_LAST_SORT_FILTER_KEY][component_key] = current_sort_filter
 
             # DECIDE whether to navigate
             # - Don't override go_to navigation (user explicitly requested a row)
             # - Navigate if selection changed (find new selection's page)
             # - Navigate if sort/filter changed AND we have a selection (find existing selection's new page)
+            view_moved = (
+                selection_changed or sort_filter_changed or navigate_to_page is not None
+            )
             should_navigate = False
-            if navigate_to_page is None:
+            kept_offset = None
+            if (
+                selection_changed
+                and not sort_filter_changed
+                and navigate_to_page is None
+                and self._interactivity
+            ):
+                # A row picked in the rows on screen: they stay as they were
+                kept_offset = self._offset_keeping_view(
+                    data, state, pagination_state, page_size
+                )
+            if navigate_to_page is None and kept_offset is None:
                 if selection_changed:
                     should_navigate = True
                 elif sort_filter_changed and any(
@@ -1272,7 +1399,11 @@ class Table(BaseComponent):
                         auto_selection[identifier] = value
 
         # Slice to current page
-        offset = (page - 1) * page_size
+        offset = (page - 1) * page_size if kept_offset is None else kept_offset
+        if self._pagination and self._interactivity:
+            offset = self._anchored_offset(
+                data, state, pagination_state, page, offset, view_moved
+            )
         if self._pagination:
             df_polars = data.slice(offset, page_size).collect()
         else:
@@ -1301,6 +1432,11 @@ class Table(BaseComponent):
                     if self._toggle_filters
                     else {}
                 ),
+                **(
+                    {"presets": self._preset_states(pagination_state)}
+                    if self._filter_presets
+                    else {}
+                ),
                 # The filters in force, so a view that is drawn again (e.g. after
                 # the page was left and opened again) shows them
                 **({"column_filters": column_filters} if column_filters else {}),
@@ -1325,6 +1461,155 @@ class Table(BaseComponent):
             f"[Table._prepare_vue_data] hash={data_hash[:8] if data_hash else 'None'}"
         )
         return result
+
+    def _anchored_offset(
+        self,
+        data: pl.LazyFrame,
+        state: dict[str, Any],
+        pagination_state: dict[str, Any],
+        page: int,
+        offset: int,
+        view_moved: bool,
+    ) -> int:
+        """First row to show, so that a selected row keeps its place.
+
+        When rows are added (a live view) and nothing else changed (the
+        selection, the sort, the filters, the page), the rows shown are moved
+        by as many rows as the selected one moved, so it stays where it was
+        and the rows around it stay as they were. Without a selection, or once
+        the user moves the view, pages start at multiples of the page size.
+        """
+
+        anchors = get_session_store().setdefault(_LAST_ANCHOR_KEY, {})
+        key = self._pagination_identifier
+        column, value = self._anchor_selection(state)
+        if column is not None and self._is_auto_selection(state):
+            column = None
+        if column is None:
+            anchors.pop(key, None)
+            return offset
+        value = self._coerce_to_column(data, column, value)
+        found = (
+            data.with_row_index("_row_num")
+            .filter(pl.col(column) == value)
+            .select("_row_num")
+            .head(1)
+            .collect()
+        )
+        row = int(found["_row_num"][0]) if found.height else None
+        last = anchors.get(key)
+        if (
+            not view_moved
+            and row is not None
+            and last is not None
+            and last["value"] == value
+            and last["row"] is not None
+            and last["page"] == pagination_state.get("page", 1)
+        ):
+            offset = max(0, min(last["offset"] + row - last["row"], row))
+        anchors[key] = {"value": value, "row": row, "offset": offset, "page": page}
+        return offset
+
+    def _offset_keeping_view(
+        self,
+        data: pl.LazyFrame,
+        state: dict[str, Any],
+        pagination_state: dict[str, Any],
+        page_size: int,
+    ) -> int | None:
+        """First row to show so that the rows on screen when a row was picked stay.
+
+        The table names the first row of the page it showed (``view_top``) with
+        the click. Rows added since it drew them would otherwise push the rows
+        down (or the picked row onto another page). Returns None when there is
+        nothing to keep: no such row, it is gone, or the picked row is not
+        among the rows it starts.
+        """
+
+        view_top = pagination_state.get("view_top")
+        selected_column, selected = self._anchor_selection(state)
+        if not isinstance(view_top, dict) or selected_column is None:
+            return None
+        # A click names its rows once: a later selection made elsewhere does
+        # not go back to them
+        used = get_session_store().setdefault(_USED_VIEW_KEY, {})
+        if "at" in view_top:
+            if used.get(self._pagination_identifier) == view_top["at"]:
+                return None
+            used[self._pagination_identifier] = view_top["at"]
+        column = view_top.get("column")
+        if column not in data.collect_schema().names():
+            return None
+        rows = data.with_row_index("_row_num")
+        top_value = self._coerce_to_column(data, column, view_top.get("value"))
+        top = rows.filter(pl.col(column) == top_value).select("_row_num").head(1)
+        top = top.collect()
+        value = self._coerce_to_column(data, selected_column, selected)
+        picked = (
+            rows.filter(pl.col(selected_column) == value)
+            .select("_row_num")
+            .head(1)
+            .collect()
+        )
+        if not top.height or not picked.height:
+            return None
+        start, row = int(top["_row_num"][0]), int(picked["_row_num"][0])
+        if not start <= row < start + page_size:
+            return None
+        return start
+
+    def _remember_auto_selection(self, selection: dict[str, Any]) -> None:
+        """Note the row selected on first load, which does not hold the view."""
+        try:
+            autos = get_session_store().setdefault(_AUTO_SELECTION_KEY, {})
+            autos[self._pagination_identifier] = dict(selection)
+        except Exception:
+            pass
+
+    def _is_auto_selection(self, state: dict[str, Any]) -> bool:
+        """Whether the selection is still the one made on first load.
+
+        The first other selection forgets it, so picking that row again later
+        holds the view like any row the user picks.
+        """
+
+        autos = get_session_store().get(_AUTO_SELECTION_KEY, {})
+        auto = autos.get(self._pagination_identifier)
+        if auto is None:
+            return False
+        current = {identifier: state.get(identifier) for identifier in auto}
+        if all(str(current[i]) == str(auto[i]) for i in auto):
+            return True
+        autos.pop(self._pagination_identifier, None)
+        return False
+
+    def _anchor_selection(self, state: dict[str, Any]) -> tuple[str | None, Any]:
+        """The column and value of the selected row, preferring the index field."""
+        if self._index_field:
+            for identifier, column in self._interactivity.items():
+                if column == self._index_field and state.get(identifier) is not None:
+                    return column, state.get(identifier)
+        for identifier, column in self._interactivity.items():
+            if state.get(identifier) is not None:
+                return column, state.get(identifier)
+        return None, None
+
+    @staticmethod
+    def _coerce_to_column(data: pl.LazyFrame, column: str, value: Any) -> Any:
+        """``value`` as the type of ``column`` (a selection may arrive as text)."""
+        schema = data.collect_schema()
+        if column not in schema:
+            return value
+        if schema[column] in NUMERIC_DTYPES:
+            if isinstance(value, str):
+                try:
+                    value = float(value)
+                except ValueError:
+                    return value
+            if isinstance(value, float) and value.is_integer():
+                value = int(value)
+            return value
+        return value if isinstance(value, str) else str(value)
 
     def _group_replacement_row(
         self,
@@ -1421,11 +1706,25 @@ class Table(BaseComponent):
     def _apply_toggle_filters(
         self, data: pl.LazyFrame, pagination_state: dict[str, Any]
     ) -> pl.LazyFrame:
-        """Keep rows whose column is true for every ticked toggle filter."""
+        """Keep rows whose column is true for every ticked toggle filter.
+
+        The filter presets that are on apply here too.
+        """
         for column, enabled in self._toggle_states(pagination_state).items():
             if enabled:
                 data = data.filter(pl.col(column))
+        for preset in self._filter_presets:
+            if self._preset_states(pagination_state).get(preset["id"]):
+                data = data.filter(preset_expression(preset))
         return data
+
+    def _preset_states(self, pagination_state: dict[str, Any]) -> dict[str, bool]:
+        """Current on/off state of each filter preset, keyed by id."""
+        requested = pagination_state.get("presets") or {}
+        return {
+            preset["id"]: bool(requested.get(preset["id"], preset["default"]))
+            for preset in self._filter_presets
+        }
 
     def _effective_column_filters(
         self, pagination_state: dict[str, Any]
@@ -1559,6 +1858,50 @@ class Table(BaseComponent):
             )
         return data
 
+    def _column_titles(self, columns: list[str]) -> dict[str, str]:
+        """Column titles to use as the Excel header, where they are unique."""
+        titles = {
+            col_def["field"]: str(col_def["title"])
+            for col_def in (self._column_definitions or [])
+            if col_def.get("field") in columns and col_def.get("title")
+        }
+        taken = [titles.get(c, c) for c in columns]
+        return {f: t for f, t in titles.items() if taken.count(t) == 1}
+
+    def _xlsx_download(
+        self,
+        request_id: Any,
+        rows: pl.DataFrame,
+        sort_column: str | None,
+        sort_dir: str,
+        column_filters: list[dict[str, Any]],
+        search: str,
+    ) -> dict[str, Any]:
+        """The rows as an Excel workbook, with an 'About' sheet."""
+        titles = self._column_titles(rows.columns)
+        named_filters = [
+            {**f, "field": titles.get(f.get("field"), f.get("field"))}
+            for f in column_filters
+        ]
+        exported = min(rows.height, EXCEL_MAX_ROWS - 1)
+        about = about_rows(
+            self._title or self._cache_id,
+            rows.height,
+            exported,
+            titles.get(sort_column, sort_column) if sort_column else None,
+            sort_dir,
+            named_filters,
+            search,
+            self._export_info,
+        )
+        return xlsx_payload(
+            request_id,
+            f"{self._title or self._cache_id}.xlsx",
+            rows.rename(titles),
+            self._title or self._cache_id,
+            about,
+        )
+
     def _order_export_columns(self, df: pl.DataFrame) -> pl.DataFrame:
         """Put the displayed columns first, in display order, then the rest."""
         shown = [
@@ -1570,7 +1913,52 @@ class Table(BaseComponent):
         rest = [c for c in df.columns if c not in shown]
         return df.select(shown + rest)
 
+    def on_row_action(
+        self,
+        action_id: str,
+        handler: Callable[[dict[str, Any]], Any] | None,
+        icon: str = "mdi-open-in-new",
+        label: str = "",
+    ) -> "Table":
+        """
+        Add a button to each row that hands the row to ``handler``, for an
+        action on one row (open it on another page, for example). Clicking
+        the button also selects the row, as a click on the row does.
+
+        Args:
+            action_id: Name of the action; one button per name, in the order
+                they are added.
+            handler: Called once per click with the row: its values by
+                field, as the table holds them (the index field included).
+                Returns True if the page should rerun to show the result.
+                None removes the button.
+            icon: Material Design icon of the button (``mdi-...``).
+            label: Tooltip and accessible name of the button.
+
+        Returns:
+            Self for method chaining.
+        """
+        if handler is None:
+            self._row_actions.pop(action_id, None)
+        else:
+            self._row_actions[action_id] = {
+                "id": action_id,
+                "icon": icon,
+                "label": label,
+                "handler": handler,
+            }
+        return self
+
     def _handle_event(self, event: dict[str, Any]) -> bool:
+        if event.get("type") == "row_action":
+            action = self._row_actions.get(str(event.get("id")))
+            row = event.get("row")
+            if action is None or not isinstance(row, dict):
+                return False
+            return bool(action["handler"](row))
+        return self._select_all(event)
+
+    def _select_all(self, event: dict[str, Any]) -> bool:
         """The header check box: select (or unselect) every row passing the
         table's filters, on all pages."""
         if event.get("type") != "multi_select_all" or not self._multi_select:
@@ -1641,6 +2029,45 @@ class Table(BaseComponent):
         )
         return self._order_export_columns(data.collect())
 
+    def selected_rows(
+        self, state: dict[str, Any], identifier: str | None = None
+    ) -> pl.DataFrame:
+        """
+        Return the cached rows the table's current selection points at.
+
+        The rows are read from the table's cache with a lazy scan, filtered on
+        the selection, so an app can look up the picked row of a table of
+        millions of rows (to draw what depends on it) without loading the
+        table itself.
+
+        Args:
+            state: Selection state, as given to the table when rendered.
+            identifier: The interactivity identifier to read. Defaults to the
+                table's only one; required when it has several.
+
+        Returns:
+            The matching rows with every cached column, empty when nothing is
+            selected.
+        """
+        if identifier is None:
+            if len(self._interactivity) != 1:
+                raise ValueError(
+                    "identifier is required for a table with "
+                    f"{len(self._interactivity)} interactivity identifiers"
+                )
+            identifier = next(iter(self._interactivity))
+        if identifier not in self._interactivity:
+            raise ValueError(f"{identifier!r} is not an interactivity identifier")
+        data = self._preprocessed_data.get("data")
+        if data is None:
+            data = self._raw_data
+        if isinstance(data, pl.DataFrame):
+            data = data.lazy()
+        value = (state or {}).get(identifier)
+        if value is None:
+            return data.head(0).collect()
+        return filter_selection(data, self._interactivity[identifier], value).collect()
+
     def _get_component_args(self) -> dict[str, Any]:
         """
         Get component arguments to send to Vue.
@@ -1687,6 +2114,17 @@ class Table(BaseComponent):
             args["columnMenu"] = False
         if not self._keyboard_navigation:
             args["keyboardNavigation"] = False
+        if not getattr(self, "_copy_row", True):
+            args["copyRow"] = False
+        if getattr(self, "_multi_select_shown", False) and self._multi_select:
+            args["multiSelectShown"] = True
+        if not getattr(self, "_collapse_columns", True):
+            args["collapseColumns"] = False
+        if getattr(self, "_level", None) is not None:
+            args["level"] = self._level
+            args["levelIdentifier"] = self._level_identifier
+        if self._pagination and excel_available():
+            args["excelExport"] = True
         if self._reset_sort:
             args["resetSort"] = True
         if self._reset_sort_on:
@@ -1701,6 +2139,11 @@ class Table(BaseComponent):
                 args["rowOverviewTitle"] = self._row_overview
         if self._multi_select:
             args["multiSelect"] = self._multi_select
+        if self._row_actions:
+            args["rowActions"] = [
+                {k: v for k, v in action.items() if k != "handler"}
+                for action in self._row_actions.values()
+            ]
 
         # Add any extra config options
         args.update(self._config)
@@ -1724,6 +2167,8 @@ class Table(BaseComponent):
                 args["searchPlaceholder"] = self._search_placeholder
         if self._numeric_filters:
             args["numericFilters"] = self._numeric_filters
+        if self._filter_presets:
+            args["filterPresets"] = self._filter_presets
 
         return args
 

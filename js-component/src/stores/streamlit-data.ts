@@ -6,10 +6,10 @@
  */
 
 import { defineStore } from 'pinia'
-import type { RenderData, Theme } from 'streamlit-component-lib'
-import { ArrowTable } from 'streamlit-component-lib'
+import { markRaw } from 'vue'
 import { Vector } from 'apache-arrow'
 import { useSelectionStore } from '@/stores/selection'
+import type { HostTable, RenderUpdate, Theme } from '@/host'
 import type { ComponentLayout, StreamlitData } from '@/types/component'
 
 /** An Arrow Vector, from this bundle's apache-arrow or another copy of it. */
@@ -35,16 +35,33 @@ export function stableStringify(value: unknown): string {
 
 const COUNTER_KEYS = new Set(['counter', 'selection_counter', 'pagination_counter'])
 
-/** The selection values of a state, without its counters (stableStringify). */
+/**
+ * The selection values of a state, without its counters (stableStringify).
+ * A key without a value counts as absent: Python leaves out a selection it
+ * cleared, while a view keeps it as null, and either means "nothing selected".
+ */
 export function stateValues(state: Record<string, unknown>): string {
   return stableStringify(
-    Object.fromEntries(Object.entries(state).filter(([key]) => !COUNTER_KEYS.has(key)))
+    Object.fromEntries(
+      Object.entries(state).filter(
+        ([key, value]) => !COUNTER_KEYS.has(key) && value !== null && value !== undefined
+      )
+    )
   )
 }
 
+// The row tables of the data held before the current one, by hash, newest last.
+// Python may send a delta against them: a rerun makes it forget the data it
+// sent last, whose message may have been dropped, so it builds on data sent
+// before. As many versions as Python keeps (_DELTA_VERSIONS in bridge.py); a
+// delta that builds on none of them asks for the full data. Not part of the
+// reactive state: nothing draws from it.
+const HELD_VERSIONS = 4
+let previousTables: { hash: string; tables: Record<string, unknown> }[] = []
+
 export const useStreamlitDataStore = defineStore('streamlit-data', {
   state: () => ({
-    renderData: null as RenderData | null,
+    renderData: null as RenderUpdate | null,
     dataForDrawing: {} as Record<string, unknown>,
     hash: '' as string,
     // Annotations set by components like SequenceView to share with Python
@@ -74,7 +91,7 @@ export const useStreamlitDataStore = defineStore('streamlit-data', {
   },
 
   actions: {
-    updateRenderData(newData: RenderData) {
+    updateRenderData(newData: RenderUpdate) {
       const selectionStore = useSelectionStore()
 
       // Extract selection store data before processing
@@ -86,6 +103,8 @@ export const useStreamlitDataStore = defineStore('streamlit-data', {
       delete newData.args.selection_store
       delete newData.args.hash
       delete newData.args.dataChanged
+      const delta = newData.args._delta as { base: string; tables: string[] } | undefined
+      delete newData.args._delta
 
       console.log('[StreamlitDataStore] ===== updateRenderData START =====', {
         timestamp: Date.now(),
@@ -156,6 +175,13 @@ export const useStreamlitDataStore = defineStore('streamlit-data', {
         })
       }
 
+      // A required filter has no value yet (nothing picked upstream): Python
+      // has no data for this view and sends none. Asking for it would only
+      // rerun the page, and every request made Python resend all views' data.
+      if ((newData.args as Record<string, unknown>).awaitingFilter) {
+        return
+      }
+
       // Data of the hash already held: sent again because Python could not
       // know whether the earlier message arrived (a rerun drops undelivered ones)
       const alreadyHeld =
@@ -168,13 +194,35 @@ export const useStreamlitDataStore = defineStore('streamlit-data', {
           this.renderData.args.components = newData.args.components
         }
         for (const [key, value] of Object.entries(newData.args as StreamlitData)) {
-          if (!(value instanceof ArrowTable)) this.dataForDrawing[key] = value
+          if (!this.$viewHost.isTable(value)) this.dataForDrawing[key] = value
         }
         return
       }
 
+      // Tables sent as deltas: rebuild them from the rows held and the new
+      // ones, or ask for everything when the rows held are not the base
+      if (delta && dataChanged && newHash) {
+        if (!this.applyDelta(newData.args as StreamlitData, delta)) {
+          console.warn('[StreamlitDataStore] Delta base not held - requesting data from Python')
+          this.requestData = true
+          return
+        }
+      }
+
       // Only process data if Python says it changed (optimization to avoid re-parsing same data)
       if (dataChanged && newHash) {
+        // Keep the row tables held now, which a later delta may build on
+        if (this.hash) {
+          previousTables = previousTables.filter((version) => version.hash !== this.hash)
+          previousTables.push({
+            hash: this.hash,
+            tables: Object.fromEntries(
+              Object.entries(this.dataForDrawing).filter(([, value]) => Array.isArray(value))
+            ),
+          })
+          previousTables = previousTables.slice(-(HELD_VERSIONS - 1))
+        }
+
         // Store render data
         this.renderData = newData
 
@@ -184,7 +232,7 @@ export const useStreamlitDataStore = defineStore('streamlit-data', {
         // can each contribute their data (tableData, heatmapData, plotData, etc.)
         const data = newData.args as StreamlitData
         Object.entries(data).forEach(([key, value]) => {
-          if (value instanceof ArrowTable) {
+          if (this.$viewHost.isTable(value)) {
             // Use column-based parsing for plot data (LinePlot's `plotData`,
             // MirrorPlot's `plotDataTop`/`plotDataBottom`) — more efficient for plotting.
             // Use row-based parsing for tableData (needed for Tabulator) and
@@ -195,14 +243,16 @@ export const useStreamlitDataStore = defineStore('streamlit-data', {
                 columns: Object.keys(parsed),
                 rowCount: Object.values(parsed)[0]?.length ?? 0,
               })
-              this.dataForDrawing[key] = parsed
+              // Raw: Vue would otherwise make every row reactive and walk all
+              // of them in each deep watcher, on every refresh of a live view
+              this.dataForDrawing[key] = markRaw(parsed)
             } else {
               const parsed = this.parseArrowTable(value)
               console.log(`[StreamlitDataStore] Parsed ${key}:`, { rowCount: parsed.length })
-              this.dataForDrawing[key] = parsed
+              this.dataForDrawing[key] = markRaw(parsed)
             }
           } else {
-            this.dataForDrawing[key] = value
+            this.dataForDrawing[key] = Array.isArray(value) ? markRaw(value) : value
           }
         })
 
@@ -270,13 +320,52 @@ export const useStreamlitDataStore = defineStore('streamlit-data', {
     },
 
     /**
+     * Rebuild the tables Python sent as deltas, in place in `args`.
+     *
+     * For a table `name`, `name__src` says where the rows of the new table
+     * come from, as runs of `n` rows from `s`: s >= 0 the rows held from index
+     * s on, -(j + 1) the rows of `name__add` (those Vue does not hold) from j on. Returns false, leaving `args`
+     * as it is, when the rows held are not those the delta was made from.
+     */
+    applyDelta(args: StreamlitData, delta: { base: string; tables: string[] }): boolean {
+      const source =
+        this.hash === delta.base
+          ? this.dataForDrawing
+          : previousTables.find((version) => version.hash === delta.base)?.tables ?? null
+      if (!source) return false
+      for (const name of delta.tables) {
+        if (!Array.isArray(source[name])) return false
+      }
+      for (const name of delta.tables) {
+        const held = source[name] as Record<string, unknown>[]
+        const runs = (args[`${name}__src`] as HostTable).table
+        const starts = runs.getChild('s')!.toArray() as Int32Array
+        const lengths = runs.getChild('n')!.toArray() as Int32Array
+        const added = this.parseArrowTable(args[`${name}__add`] as HostTable)
+        const rows: Record<string, unknown>[] = []
+        for (let r = 0; r < starts.length; r++) {
+          const s = starts[r]
+          if (s >= 0) {
+            for (let i = 0; i < lengths[r]; i++) rows.push(held[s + i])
+          } else {
+            for (let i = 0; i < lengths[r]; i++) rows.push(added[-s - 1 + i])
+          }
+        }
+        delete args[`${name}__src`]
+        delete args[`${name}__add`]
+        args[name] = rows
+      }
+      return true
+    },
+
+    /**
      * Parse Arrow table to array of row objects.
      * Used for table data where row-based access is needed.
      *
      * Optimized to use bulk column extraction via toArray() instead of
      * row-by-row random access. This is significantly faster for large tables.
      */
-    parseArrowTable(arrowTable: ArrowTable): Record<string, unknown>[] {
+    parseArrowTable(arrowTable: HostTable): Record<string, unknown>[] {
       const numRows = arrowTable.table.numRows
       const columnNames = arrowTable.table.schema.fields.map((field) => field.name)
 
@@ -319,7 +408,7 @@ export const useStreamlitDataStore = defineStore('streamlit-data', {
      *
      * Optimized to use bulk toArray() extraction instead of row-by-row access.
      */
-    parseArrowTableToColumns(arrowTable: ArrowTable): Record<string, unknown[]> {
+    parseArrowTableToColumns(arrowTable: HostTable): Record<string, unknown[]> {
       const columns: Record<string, unknown[]> = {}
       const columnNames = arrowTable.table.schema.fields.map((field) => field.name)
 

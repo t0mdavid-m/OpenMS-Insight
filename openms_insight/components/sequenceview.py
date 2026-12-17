@@ -2,15 +2,14 @@
 
 import hashlib
 import json
-from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
 import polars as pl
 
 from ..core.cache import atomic_write, cache_lock
-from ..core.image_format import image_format_args, validate_image_format
 from ..core.registry import register_component
+from ..core.render_options import RenderOptions
 from ..core.storage import scan_parquet
 from ..preprocessing.filtering import optimize_for_transfer
 
@@ -461,20 +460,33 @@ def match_fragment_ions(
     return rows
 
 
-@dataclass
 class SequenceViewResult:
     """Result returned by SequenceView.__call__().
 
     Attributes:
         annotations: DataFrame with columns (peak_id, highlight_color, annotation)
             containing fragment annotations computed by Vue. None if not yet available.
+            Read when first used, so that a page that never reads them is not
+            rerun when they change.
     """
 
-    annotations: pl.DataFrame | None = None
+    def __init__(
+        self, annotations: pl.DataFrame | None = None, key: str | None = None
+    ) -> None:
+        self._annotations = annotations
+        self._key = key
+
+    @property
+    def annotations(self) -> pl.DataFrame | None:
+        if self._annotations is None and self._key is not None:
+            from ..rendering.bridge import get_component_annotations
+
+            self._annotations = get_component_annotations(self._key)
+        return self._annotations
 
 
 @register_component("sequence_view")
-class SequenceView:
+class SequenceView(RenderOptions):
     """
     Interactive sequence view component for peptide/protein visualization.
 
@@ -501,6 +513,7 @@ class SequenceView:
     """
 
     _component_type: str = "sequence_view"
+    _render_features = ("image_format",)
 
     def __init__(
         self,
@@ -563,9 +576,14 @@ class SequenceView:
         self._cache_id = cache_id
         self._cache_path = Path(cache_path)
         self._cache_dir = self._cache_path / cache_id
-        # Render-time options, kept out of the cache config (see core/image_format.py)
+        # Render-time options, kept out of the cache config (see core/render_options.py)
         self._svg_filename = svg_filename
-        self._image_format = validate_image_format(image_format, allow_none=True)
+        self._set_render_options(image_format=image_format)
+
+        # The view's explanation (the info icon), never part of the cache
+        self._help: str | None = kwargs.pop("help", None) or None
+        # A shared render option (measure, keep_zoom, ...) this view lacks
+        self._warn_unsupported_render_options(kwargs, stacklevel=3)
 
         # Determine if data is provided (creation mode vs reconstruction mode)
         has_sequence_data = sequence_data is not None or sequence_data_path is not None
@@ -1039,7 +1057,7 @@ class SequenceView:
             args["svgFilename"] = self._svg_filename
 
         args.update(self._config)
-        args.update(image_format_args(self._image_format))
+        args.update(self._render_option_args())
         return args
 
     def export_fragment_ions(self, include_unmatched: bool = False) -> pl.DataFrame:
@@ -1165,6 +1183,7 @@ class SequenceView:
         key: str | None = None,
         state_manager: Optional["StateManager"] = None,
         height: int | None = None,
+        help: str | None = None,
     ) -> SequenceViewResult:
         """
         Render the component in Streamlit.
@@ -1178,8 +1197,10 @@ class SequenceView:
         Returns:
             SequenceViewResult with annotations DataFrame (if available)
         """
+        if help is not None:
+            self._help = help or None
         from ..core.state import get_default_state_manager
-        from ..rendering.bridge import get_component_annotations, render_component
+        from ..rendering.bridge import render_component
 
         if state_manager is None:
             state_manager = get_default_state_manager()
@@ -1191,10 +1212,8 @@ class SequenceView:
             component=self, state_manager=state_manager, key=key, height=render_height
         )
 
-        # Get annotations from session state (set by Vue)
-        annotations = get_component_annotations(key) if key else None
-
-        return SequenceViewResult(annotations=annotations)
+        # Annotations from session state (set by Vue), read when used
+        return SequenceViewResult(key=key)
 
     def __repr__(self) -> str:
         return (

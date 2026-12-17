@@ -10,7 +10,9 @@ from .components.deconvolved_spectrum import DeconvolvedSpectrum
 from .components.heatmap import Heatmap
 from .components.lineplot import LinePlot
 from .components.mirrorplot import MirrorPlot
+from .components.oligomer_table import OligomerTable
 from .components.pca import PCAPlot
+from .components.peak_map import PeakMap
 from .components.plot3d import Plot3D
 from .components.protein_sequence_view import (
     ProteinSequenceView,
@@ -27,13 +29,25 @@ from .core.image_format import IMAGE_FORMATS, get_image_format, set_image_format
 from .core.multi_select import ALL
 from .core.registry import get_component_class, register_component
 from .core.state import StateManager
-from .rendering.bridge import (
-    clear_component_annotations,
-    defer_reruns,
-    get_component_annotations,
+
+# Streamlit host functions, imported on first use so that the engine imports
+# without Streamlit (ADR 0002).
+_STREAMLIT_EXPORTS = (
+    "clear_component_annotations",
+    "defer_reruns",
+    "get_component_annotations",
 )
 
-__version__ = "0.7.4"
+
+def __getattr__(name: str) -> object:
+    if name in _STREAMLIT_EXPORTS:
+        from .rendering import bridge
+
+        return getattr(bridge, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+__version__ = "0.7.14"
 
 __all__ = [
     # Core
@@ -47,6 +61,7 @@ __all__ = [
     "Table",
     "LinePlot",
     "Heatmap",
+    "PeakMap",
     "ClusteredHeatmap",
     "VolcanoPlot",
     "SequenceView",
@@ -59,6 +74,7 @@ __all__ = [
     "ProteinSequenceView",
     "pyopenms_modification_library",
     "ProteinStructureView",
+    "OligomerTable",
     # Utilities
     "get_component_annotations",
     "clear_component_annotations",

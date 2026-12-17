@@ -1,0 +1,5 @@
+{
+  "type": "request",
+  "view": "spectrum_plot",
+  "have": "ab12"
+}

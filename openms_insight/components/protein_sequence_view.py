@@ -9,7 +9,6 @@ from typing import Any
 import polars as pl
 
 from ..core.base import BaseComponent
-from ..core.image_format import image_format_args, validate_image_format
 from ..core.registry import register_component
 from ..preprocessing.filtering import _make_cache_key
 
@@ -82,6 +81,11 @@ def check_fragment_settings(settings: dict[str, Any] | None) -> None:
     ):
         raise ValueError(
             f"settings['tolerance_unit'] must be 'ppm' or 'Da', not {unit!r}"
+        )
+    show = settings.get("show_truncations")
+    if show is not None and not isinstance(show, bool):
+        raise ValueError(
+            f"settings['show_truncations'] must be True or False, not {show!r}"
         )
     method = settings.get("fragmentation")
     if method is not None and (
@@ -164,6 +168,20 @@ def _modification_library(
     ]
 
 
+def proforma_text(value: Any) -> str:
+    """The ProForma in a ``proforma_identifier`` value: a string, or
+    ``{"text", "by", "n"}`` as the view and its dialog write it."""
+    if isinstance(value, dict):
+        value = value.get("text")
+    return value if isinstance(value, str) else ""
+
+
+def _proforma_available() -> bool:
+    from ..core import proforma
+
+    return proforma.available()
+
+
 def pyopenms_modification_library() -> list[dict[str, Any]]:
     """Every modification in pyOpenMS ``ModificationsDB`` (Unimod and more), as
     the dicts ``modification_library`` takes: ``id`` (the full id, e.g.
@@ -238,6 +256,7 @@ class ProteinSequenceView(BaseComponent):
     """
 
     _component_type: str = "protein_sequence_view"
+    _render_features = ("image_format",)
     # One row holds a whole sequence entry with its spectrum
     _parquet_row_group_size = 64
 
@@ -264,8 +283,11 @@ class ProteinSequenceView(BaseComponent):
         modifications: list[str] | None = None,
         proforma_copy: bool = False,
         proforma_input: bool = False,
+        uniprot_lookup: bool = False,
+        proforma_identifier: str | None = None,
         isotope_errors: int | None = None,
         method_ion_options: bool = False,
+        unmatched_masses: bool = False,
         variable_modification_library: list[dict[str, Any]] | str | None = None,
         variable_modification_suggestions: dict[str, list[str]] | None = None,
         settings: dict[str, Any] | None = None,
@@ -276,6 +298,7 @@ class ProteinSequenceView(BaseComponent):
         fragment_identifier: str | None = None,
         edit_identifier: str | None = None,
         fragment_matches_identifier: str | None = None,
+        fragment_matches_proteoform: bool = False,
         entry_title: str = "Identification",
         observed_mass_label: str = "Observed mass",
         image_format: str | None = None,
@@ -353,8 +376,12 @@ class ProteinSequenceView(BaseComponent):
                 y-1 z•, also written a+1 x+1 z+1; default b and y) and
                 ``fragmentation`` ('CID/HCD', 'ETD/ECD', 'EThcD' or 'UVPD',
                 selecting that method's ion series when ``ion_types`` is not
-                given). The user can change all of them in the view. See
-                ``check_fragment_settings``.
+                given), ``show_truncations`` (True default: the residues
+                outside an identified proteoform are drawn greyed; False:
+                each truncated terminus is marked by a break line labelled
+                with the positions of those residues, whose hover text gives
+                their number and the residues themselves). The user can change all of them in the view.
+                See ``check_fragment_settings``.
             title: Title above the view (None: no title).
             annotation_title: Label of the ``annotation_summary`` line.
             svg_filename: File name (without extension) of the image download;
@@ -369,6 +396,27 @@ class ProteinSequenceView(BaseComponent):
                 looked up in ``modification_library``), terminal and residue
                 modifications by name (looked up in the libraries) or mass,
                 which become the residues' variable modifications.
+            uniprot_lookup: The "Change sequence" dialog gets a UniProt
+                accession field: "Get sequence" asks the UniProt REST API
+                (from the browser) for the entry and puts its sequence into
+                the sequence field, to edit or annotate before applying.
+                Accepts isoforms (``P0ACF0-2``) and FASTA identifiers
+                (``sp|P0ACF0|DBHA_ECOLI``).
+            proforma_identifier: Identifier holding the shown proteoform as
+                ProForma 2.0, both ways. A plain string by default: the view
+                writes the text, and a string the app writes is a request.
+                An app that writes ``{"text", "by", "n"}`` instead gets that
+                form back: the app (``by="app"``) and the view's dialog
+                (``"dialog"``) write numbered requests, the view answers with
+                ``by="view"`` and the number of the request it shows, so an
+                answer to an earlier request is told apart from the latest
+                one. The view always writes the form the identifier holds
+                (``proforma_text`` reads the text of either). The view writes it whenever its
+                sequence or modifications change (in the dialog, the residue
+                menus), and a ProForma (or plain sequence) the
+                app writes there becomes the view's sequence, fixed and
+                variable modifications. Needs ``sequence_identifier``; a text
+                the view cannot read is shown as an error in the view.
             isotope_errors: Also match fragment masses that are off by up to
                 this many whole isotopes (± n × 1.00235 Da), as deconvolution
                 can place a monoisotopic mass. Shows a "Match isotope errors"
@@ -377,6 +425,15 @@ class ProteinSequenceView(BaseComponent):
                 table has an Isotope column. The precursor's Δ in ppm and its
                 isotope reading are shown either way. None (default): no
                 setting, exact matches only.
+            unmatched_masses: List the observed masses that no fragment ion
+                of the selected types matches as rows of the fragment table
+                ('unmatched', with the nearest theoretical fragment ion and the
+                differences to it; a shift shared by several masses can point
+                at a modification). The table's filter dialog has a preset,
+                'Hide unmatched masses', that is on by default, so the rows
+                show only once the user switches it off. Clicking such a row
+                selects the mass in the mass table. Not offered with annotated
+                fragments. Default False.
             fragment_identifier: Identifier the selected fragment's bounds are
                 written to, as {'name', 'kind' ('N', 'C' or 'I'), 'start',
                 'end'} (positions in the sequence), e.g. for a
@@ -394,7 +451,13 @@ class ProteinSequenceView(BaseComponent):
                 ``sequence`` (string), ``start_position``, ``end_position``
                 and ``modifications`` (list of {start, end, mass_diff,
                 labels}; -1 the N-terminus, the sequence length the
-                C-terminus). ``'reset'``: back to the search result.
+                C-terminus). While editing, a residue's right-click menu
+                starts or ends the proteoform there and a toolbar button
+                restores the truncated residues; both write an ``'update'``
+                with the new ``start_position``/``end_position`` (the
+                modifications outside the range left out), for which the app
+                gives fragment masses of the residues in that range.
+                ``'reset'``: back to the search result.
                 Render-time only: not part of the cache.
             fragment_matches_identifier: Identifier the matched fragment
                 ions are written to whenever they change (another entry or
@@ -409,6 +472,15 @@ class ProteinSequenceView(BaseComponent):
                 ``charge`` and ``mz``. None while no spectrum is matched. Pass
                 the same identifier to ``DeconvolvedSpectrum``. Render-time
                 only: not part of the cache.
+            fragment_matches_proteoform: Also write the proteoform the
+                fragments were matched against to
+                ``fragment_matches_identifier``, as ``proteoform``: a dict
+                with ``proforma`` (the sequence with its fixed and variable
+                modifications), ``sequence``, ``length``,
+                ``theoreticalMass`` (with the variable modifications) and
+                ``cleavagePercentage`` (the share of bonds explained by a
+                matched fragment), so a page can keep the proteoforms it tried and compare them.
+                Render-time only: not part of the cache.
             entry_title: Heading of the mass summary of an entry with an
                 observed mass.
             observed_mass_label: Label of the entry's observed mass in that
@@ -436,8 +508,11 @@ class ProteinSequenceView(BaseComponent):
         # Per render, not cached
         self._proforma_copy = bool(proforma_copy)
         self._proforma_input = bool(proforma_input)
+        self._uniprot_lookup = bool(uniprot_lookup)
+        self._proforma_identifier = proforma_identifier
         self.set_isotope_errors(isotope_errors)
         self._method_ion_options = bool(method_ion_options)
+        self._unmatched_masses = bool(unmatched_masses)
         self.set_variable_modification_library(
             variable_modification_library, variable_modification_suggestions
         )
@@ -446,14 +521,16 @@ class ProteinSequenceView(BaseComponent):
         self._title = title
         self._annotation_title = annotation_title
         self._svg_filename = svg_filename
-        # Render-time option, kept out of the cache config (see core/image_format.py)
-        self._image_format = validate_image_format(image_format, allow_none=True)
+        # Render-time option, kept out of the cache config (see core/render_options.py)
+        self._set_render_options(image_format=image_format)
         self._accent_color = accent_color
         self._fragment_identifier = fragment_identifier
         # Render-time option, kept out of the cache config
         self._edit_identifier = edit_identifier
         # Render-time option, kept out of the cache config
         self._fragment_matches_identifier = fragment_matches_identifier
+        # Render-time option, kept out of the cache config
+        self._fragment_matches_proteoform = bool(fragment_matches_proteoform)
         self._entry_title = entry_title
         self._observed_mass_label = observed_mass_label
         # Sequence tag marked on the sequence (set per render, not cached)
@@ -583,8 +660,12 @@ class ProteinSequenceView(BaseComponent):
         return "sequenceData"
 
     def get_state_dependencies(self) -> list[str]:
-        # Mass and residue selections only change highlighting, done in Vue
-        return list(self._filters.keys())
+        # Mass and residue selections only change highlighting, done in Vue;
+        # the app's ProForma is read here (see _read_app_proforma)
+        deps = list(self._filters.keys())
+        if self._proforma_identifier:
+            deps.append(self._proforma_identifier)
+        return deps
 
     def _selected_row(self, state: dict[str, Any]) -> dict[str, Any] | None:
         """The first row of data matching the filters, or None."""
@@ -606,8 +687,10 @@ class ProteinSequenceView(BaseComponent):
         rows = data.head(1).collect().to_dicts()
         return rows[0] if rows else None
 
-    def _prepare_vue_data(self, state: dict[str, Any]) -> dict[str, Any]:
-        row = self._selected_row(state)
+    def _row_payload(
+        self, row: dict[str, Any] | None
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        """The sequence and spectrum payload of one data row."""
         sequence_data: dict[str, Any] | None = None
         spectrum_data: dict[str, Any] | None = None
         if row is not None:
@@ -632,11 +715,50 @@ class ProteinSequenceView(BaseComponent):
                     spectrum_data["key"] = _json_safe(
                         row.get(self._spectrum_key_column)
                     )
+        return sequence_data, spectrum_data
+
+    def _prepare_vue_data(self, state: dict[str, Any]) -> dict[str, Any]:
+        sequence_data, spectrum_data = self._row_payload(self._selected_row(state))
         payload = {"sequenceData": sequence_data, "spectrumData": spectrum_data}
+        proforma = self._read_app_proforma(state)
+        if proforma is not None:
+            payload["proformaRead"] = proforma
         data_hash = hashlib.md5(
             json.dumps(payload, sort_keys=True, default=str).encode()
         ).hexdigest()
         return {**payload, "_hash": data_hash}
+
+    def _read_app_proforma(self, state: dict[str, Any]) -> dict[str, Any] | None:
+        """The ProForma the app (or the dialog) put in ``proforma_identifier``,
+        read by pyOpenMS (see ``openms_insight.core.proforma``): ``text`` with
+        the result, or with ``error``. None without such a text, for the
+        view's own answer, or without a pyOpenMS that reads ProForma; the view
+        then reads it itself."""
+        if not self._proforma_identifier:
+            return None
+        value = state.get(self._proforma_identifier)
+        # The view's own answer (by="view") is what it shows already: not read
+        # again, so its writes leave the payload alone and cause no further
+        # rerun (the view also ignores it, see externalProForma in Vue)
+        if isinstance(value, dict) and value.get("by") == "view":
+            return None
+        text = proforma_text(value)
+        if not text.strip():
+            return None
+        from ..core import proforma
+
+        if not proforma.available():
+            return None
+        ids = lambda library: [e["id"] for e in library or []]  # noqa: E731
+        try:
+            read = proforma.read_proforma(
+                text,
+                ids(getattr(self, "_modification_library", None)),
+                ids(getattr(self, "_variable_modification_library", None)),
+            )
+        except proforma.ProFormaReadError as e:
+            return {"text": text, "error": str(e)}
+        return {"text": text, **read}
 
     def set_tag(
         self, start: int | None, end: int | None = None
@@ -725,6 +847,20 @@ class ProteinSequenceView(BaseComponent):
         self._fragment_matches_identifier = identifier
         return self
 
+    def set_fragment_matches_proteoform(
+        self, enabled: bool = True
+    ) -> "ProteinSequenceView":
+        """Write the matched proteoform with the matched fragment ions.
+
+        Not cached, so a view loaded from its cache can set it per render.
+        See ``fragment_matches_proteoform`` in the constructor.
+
+        Returns:
+            Self for method chaining.
+        """
+        self._fragment_matches_proteoform = bool(enabled)
+        return self
+
     def set_proforma_copy(self, enabled: bool = True) -> "ProteinSequenceView":
         """Show or hide the "Copy as ProForma" button.
 
@@ -749,6 +885,30 @@ class ProteinSequenceView(BaseComponent):
         self._proforma_input = bool(enabled)
         return self
 
+    def set_uniprot_lookup(self, enabled: bool = True) -> "ProteinSequenceView":
+        """Show the UniProt accession field in the "Change sequence" dialog.
+
+        Not cached, so a view loaded from its cache can set it per render. See
+        ``uniprot_lookup`` in the constructor.
+
+        Returns:
+            Self for method chaining.
+        """
+        self._uniprot_lookup = bool(enabled)
+        return self
+
+    def set_proforma_identifier(self, identifier: str | None) -> "ProteinSequenceView":
+        """Link the shown proteoform with an identifier, as ProForma, both ways.
+
+        Not cached, so a view loaded from its cache can set it per render. See
+        ``proforma_identifier`` in the constructor.
+
+        Returns:
+            Self for method chaining.
+        """
+        self._proforma_identifier = identifier
+        return self
+
     def set_isotope_errors(self, max_errors: int | None = 1) -> "ProteinSequenceView":
         """Match fragments up to ``max_errors`` isotopes off (None: off).
 
@@ -770,6 +930,18 @@ class ProteinSequenceView(BaseComponent):
         self._method_ion_options = bool(enabled)
         return self
 
+    def set_unmatched_masses(self, enabled: bool = True) -> "ProteinSequenceView":
+        """List unmatched masses in the fragment table (hidden by a preset).
+
+        Not cached, so a view loaded from its cache can set it per render. See
+        ``unmatched_masses`` in the constructor.
+
+        Returns:
+            Self for method chaining.
+        """
+        self._unmatched_masses = bool(enabled)
+        return self
+
     def _get_component_args(self) -> dict[str, Any]:
         return {
             "componentType": self._get_vue_component_name(),
@@ -783,18 +955,25 @@ class ProteinSequenceView(BaseComponent):
             "modifications": self._modifications,
             "proformaCopy": self._proforma_copy,
             "proformaInput": self._proforma_input,
+            "uniprotLookup": self._uniprot_lookup,
+            "proformaIdentifier": self._proforma_identifier,
+            "proformaReader": "pyopenms"
+            if self._proforma_identifier and _proforma_available()
+            else None,
             "isotopeErrors": self._isotope_errors,
             "methodIonOptions": self._method_ion_options,
+            "unmatchedMasses": self._unmatched_masses,
             "variableModificationLibrary": self._variable_modification_library,
             "variableModificationSuggestions": self._variable_modification_suggestions,
             "settings": self._settings,
             "tag": self._tag,
             "svgFilename": self._svg_filename,
-            **image_format_args(self._image_format),
+            **self._render_option_args(),
             "accentColor": self._accent_color,
             "fragmentIdentifier": self._fragment_identifier,
             "editIdentifier": self._edit_identifier,
             "fragmentMatchesIdentifier": self._fragment_matches_identifier,
+            "fragmentMatchesProteoform": self._fragment_matches_proteoform,
             "entryTitle": self._entry_title,
             "observedMassLabel": self._observed_mass_label,
         }

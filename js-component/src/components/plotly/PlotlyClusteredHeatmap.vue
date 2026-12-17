@@ -2,7 +2,7 @@
   <div>
     <!-- As tall as the plot: a relayout that autosizes (Plotly does one when a
          box or lasso selection ends) measures this element -->
-    <PlotToolbar :plot-id="id" :tools="toolbarTools" />
+    <PlotToolbar :plot-id="id" :tools="toolbarTools" :stepper="args.stepper" :settings="args.toolbarSettings" :selection="!!multiSelectEnabled" />
     <div :id="id" class="clustered-heatmap-container" :style="{ minHeight: `${plotHeight}px` }"></div>
     <ColorbarLegend v-if="isDataReady" :items="legendItems" @change="setColorSpec" />
   </div>
@@ -101,14 +101,15 @@ export default defineComponent({
   setup(props) {
     const streamlitDataStore = useStreamlitDataStore()
 
-    // Reuse shared theming/toolbar/resize behavior. No click-to-select or
-    // zoom in this first version, so getData/interactivity are no-ops.
+    // Reuse shared theming/toolbar/resize behavior. Clicks are handled here
+    // (setupCellClickHandler: a cell is a row and a column), so getData is a no-op.
     const plotlyScatter = usePlotlyScatter({
       id: computed(() => `clustered-heatmap-${props.index}`),
       interactivity: computed(() => ({})),
       getData: () => [],
       title: computed(() => props.args.title),
       imageFormat: computed(() => props.args.imageFormat),
+      svgFilename: computed(() => props.args.svgFilename as string | undefined),
     })
 
     const multi = useMultiSelect(computed(() => props.args.multiSelect))
@@ -491,6 +492,34 @@ export default defineComponent({
       } as unknown as Plotly.Data
     },
 
+    /** The values of this plot's interactivity identifiers, to redraw the outline when one changes. */
+    clickedKey(): string {
+      const state = this.selectionStore.$state as Record<string, unknown>
+      return JSON.stringify(Object.keys(this.args.interactivity || {}).map((identifier) => state[identifier] ?? null))
+    },
+
+    /** Outlines of the clicked row and/or column (interactivity). */
+    clickedShapes(): Partial<Plotly.Shape>[] {
+      void this.clickedKey
+      const state = this.selectionStore.$state as Record<string, unknown>
+      const shapes: Partial<Plotly.Shape>[] = []
+      const nRows = this.rowLabels.length
+      const nCols = this.colLabels.length
+      const line = { color: SELECTION_ACCENT, width: 2 }
+      for (const [identifier, column] of Object.entries(this.args.interactivity || {})) {
+        const value = state[identifier]
+        if (value === undefined || value === null) continue
+        if (column === this.args.idCol) {
+          const r = this.rowLabels.findIndex((label) => String(label) === String(value))
+          if (r >= 0) shapes.push({ type: 'rect', xref: 'x', yref: 'y', x0: -0.5, x1: nCols - 0.5, y0: r - 0.5, y1: r + 0.5, line })
+        } else if (column === this.args.sampleIdField) {
+          const c = this.colLabels.findIndex((label) => String(label) === String(value))
+          if (c >= 0) shapes.push({ type: 'rect', xref: 'x', yref: 'y', x0: c - 0.5, x1: c + 0.5, y0: -0.5, y1: nRows - 0.5, line })
+        }
+      }
+      return shapes
+    },
+
     /** Outlines of the selected rows (runs of adjacent rows share one). */
     selectionShapes(): Partial<Plotly.Shape>[] {
       if (!this.multiSelectEnabled) return []
@@ -579,8 +608,14 @@ export default defineComponent({
         margin: g.margin,
         annotations,
         hoverlabel: { font: { family: this.fontFamily, size: FONT_SIZE + 1 } },
+        shapes: [...this.clickedShapes],
         ...(this.multiSelectEnabled
-          ? { dragmode: this.dragmode, shapes: this.selectionShapes, hovermode: 'closest', ...SELECTION_LAYOUT }
+          ? {
+              dragmode: this.dragmode,
+              shapes: [...this.selectionShapes, ...this.clickedShapes],
+              hovermode: 'closest',
+              ...SELECTION_LAYOUT,
+            }
           : {}),
         xaxis: {
           ...hidden,
@@ -651,6 +686,12 @@ export default defineComponent({
         this.renderPlot()
       }
     },
+    // The clicked row or column changed (here or in another component)
+    clickedKey() {
+      if (this.plotInitialized && this.isDataReady) {
+        this.renderPlot()
+      }
+    },
     // The layout is in pixels: lay it out again when the width changes
     plotWidth() {
       if (this.plotInitialized && this.isDataReady) {
@@ -713,6 +754,7 @@ export default defineComponent({
         } else {
           await Plotly.react(this.id, this.data, this.layout, this.getHeatmapPlotConfig())
         }
+        this.setupCellClickHandler()
 
         this.$nextTick(() => {
           this.updateFrameHeight()
@@ -722,6 +764,27 @@ export default defineComponent({
         this.plotInitialized = false
         this.renderFallback()
       }
+    },
+
+    /** A click on a cell selects its row (idCol) and/or column (sampleIdField). */
+    setupCellClickHandler(): void {
+      const element = document.getElementById(this.id) as (Plotly.PlotlyHTMLElement & { removeAllListeners?: (event: string) => void }) | null
+      if (!element) return
+      // Bound again on every draw: the element may have been replaced
+      element.removeAllListeners?.('plotly_click')
+      element.on('plotly_click', (eventData: Plotly.PlotMouseEvent) => {
+        const point = eventData.points?.find((p) => (p.data as { xaxis?: string }).xaxis === 'x' && (p.data as { yaxis?: string }).yaxis === 'y')
+        if (!point) return
+        const r = Number(point.y)
+        const c = Number(point.x)
+        for (const [identifier, column] of Object.entries(this.args.interactivity || {})) {
+          if (column === this.args.idCol && Number.isInteger(r) && r >= 0 && r < this.rowLabels.length) {
+            this.selectionStore.updateSelection(identifier, this.rowLabels[r])
+          } else if (column === this.args.sampleIdField && Number.isInteger(c) && c >= 0 && c < this.colLabels.length) {
+            this.selectionStore.updateSelection(identifier, this.colLabels[c])
+          }
+        }
+      })
     },
 
     setupSelectHandlers(): void {

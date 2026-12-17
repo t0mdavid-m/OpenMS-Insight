@@ -102,3 +102,34 @@ jobs:
         run: |
           cd js-component
           npm run type-check
+
+      - name: Build the views library (<openms-insight-view>)
+        run: |
+          cd js-component
+          npm run build-lib
+          test -f lib/openms-insight-views.js
+          test -f lib/openms-insight-views.css
+
+  contracts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: js/packages/contracts/package-lock.json
+
+      - name: Install dependencies
+        run: |
+          cd js/packages/contracts
+          npm ci
+
+      - name: Type check, test and build the view protocol
+        run: |
+          cd js/packages/contracts
+          npm run typecheck
+          npm test
+          npm run build

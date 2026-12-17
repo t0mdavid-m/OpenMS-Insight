@@ -4,6 +4,8 @@ This guide is for developers adding **new visualization components** to OpenMS-I
 
 Technologies used are Python, TypeScript, Streamlit, and Vue 3.
 
+Before adding a component, check that it belongs here: a component must make sense for any Streamlit app with a dataframe and must not know about workspaces, runs, OpenMS tools or a particular app. One app's arrangement of a component (its columns, labels, defaults) is a *panel* and belongs in the OpenMS streamlit-template's visualization library or in the app. See `CLAUDE.md`.
+
 ---
 
 ## Table of Contents
@@ -428,6 +430,45 @@ These base class methods have default behavior but can be overridden:
 | `get_state_dependencies()` | Returns filter identifiers | Your component has state dependencies beyond filters (e.g., pagination, zoom state) |
 | `_get_row_group_size()` | Returns 50,000 | You need different parquet row group sizes for predicate pushdown tuning |
 | `_validate_mappings()` | Validates filter/interactivity columns exist | You have additional required columns to validate (call `super()` first) |
+
+### Shared view options (`_render_features`)
+
+Do not validate `measure`, `image_format`, `zoom_identifier`, `keep_zoom`,
+`peak_labels`, `top_peak_labels`, `x_markers`, `window_identifier` or `usi` by hand.
+They live in one table, `openms_insight/core/render_options.py`. List the features
+your view implements, take their arguments by name (so they show in IDEs and docs),
+hand them to `_set_render_options`, and add `_render_option_args()` to the Vue args:
+
+```python
+@register_component("my_component")
+class MyComponent(BaseComponent):
+    _render_features = ("measure", "image_format", "zoom_identifier")
+
+    def __init__(self, cache_id, ..., measure=True, image_format=None,
+                 zoom_identifier=None, svg_filename=None, **kwargs):
+        # Kept as self._measure, self._image_format, ...; never in the cache config
+        self._set_render_options(
+            measure=measure, image_format=image_format, zoom_identifier=zoom_identifier
+        )
+        self._svg_filename = svg_filename
+        super().__init__(cache_id, ..., **kwargs)
+
+    def _get_component_args(self):
+        args = {...}
+        if self._svg_filename:
+            args["svgFilename"] = self._svg_filename
+        args.update(self._render_option_args())
+        return args
+```
+
+A shared option passed to a component that does not list its feature draws a
+warning. On the Vue side, the matching TypeScript interfaces (`MeasureArgs`,
+`ImageExportArgs`, `SpectrumToolArgs`, `XMarkerArgs`, `MzWindowArgs`, `UsiArgs`) and
+composables (`useMeasure`, `useZoomState`, `usePinZoom`, `usePeakLabels`,
+`useTopPeakLabels`, `utils/xMarkers.ts`, `useMultiSelect`) do the rest.
+`tests/test_render_options.py` checks every registered component against the table;
+add your component to `tests/component_cases.py` and it is covered. Update the
+feature table in the README ("Which component offers what").
 
 ### Step 4: Export the Component
 
