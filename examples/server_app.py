@@ -35,7 +35,7 @@ def build(cache_path: str) -> InsightServer:
             data=spectra.lazy(),
             interactivity={"spectrum": "scan_id"},
         ),
-        height=220,
+        height=300,
     )
     server.add(
         "spectrum",
