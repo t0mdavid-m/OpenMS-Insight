@@ -2,11 +2,12 @@
   <!-- A table fitted to a few rows stays at least 200 px tall -->
   <div
     style="padding: 8px; width: 98%; box-sizing: border-box; position: relative"
-    :style="isServerSidePagination ? {} : { minHeight: '200px' }"
+    :style="[isServerSidePagination ? {} : { minHeight: '200px' }, { '--table-accent': accentColor }]"
   >
     <div class="d-flex table-toolbar-host">
       <div class="table-toolbar">
         <div class="table-toolbar-buttons">
+          <FullscreenButton />
           <v-btn
             v-if="!offersExcel"
             variant="text"
@@ -218,6 +219,7 @@
 
 <script lang="ts">
 import { defineComponent, type PropType } from 'vue'
+import FullscreenButton from '@/components/FullscreenButton.vue'
 import { TabulatorFull as Tabulator, type CellComponent, type ColumnDefinition, type Options } from 'tabulator-tables'
 import { Streamlit } from 'streamlit-component-lib'
 import { useStreamlitDataStore } from '@/stores/streamlit-data'
@@ -275,6 +277,10 @@ const KEY_PAGE_TIMEOUT_MS = 5000
 const KEY_PAGE_CHECK_MS = 750
 
 type KeyMove = 'up' | 'down' | 'pageUp' | 'pageDown' | 'home' | 'end'
+// How recent a move between levels must be for a table drawn after it (on
+// another view) to take the keyboard
+const LEVEL_MOVE_FRESH_MS = 8000
+
 const KEY_MOVES: Record<string, KeyMove> = {
   ArrowUp: 'up',
   ArrowDown: 'down',
@@ -286,7 +292,7 @@ const KEY_MOVES: Record<string, KeyMove> = {
 
 export default defineComponent({
   name: 'TabulatorTable',
-  components: { HelpIcon },
+  components: { FullscreenButton, HelpIcon },
 
   props: {
     args: {
@@ -343,6 +349,15 @@ export default defineComponent({
       // reclick 'unhighlight': the selection whose row the user unhighlighted.
       // The row stays unhighlighted until the selection changes.
       unhighlightedSelection: null as Record<string, unknown> | null,
+      // The selection last scrolled into view: new rows for the same
+      // selection leave the view where the user has it
+      scrolledSelection: null as string | null,
+      // A click names the rows it was made in; rows Python drew before it heard
+      // of the click wait, so the rows on screen do not jump away and back
+      pickHold: null as { column: string; value: string; until: number } | null,
+      heldHash: null as string | null,
+      heldPagination: null as { old: PaginationState | null } | null,
+      pickHoldTimer: null as ReturnType<typeof setTimeout> | null,
       rootResizeObserver: null as ResizeObserver | null,
       /** Pixels the table grows by to end with the tallest column of its row. */
       rowFillPixels: 0,
@@ -389,14 +404,17 @@ export default defineComponent({
       // click, which must not also select the row
       lastCheckedPosition: null as number | null,
       checkboxClicked: false as boolean,
-      // The check box column is shown once the user asks for it
-      checkboxesShown: false as boolean,
+      // The check box column is shown once the user asks for it, or from the
+      // start with multi_select_shown
+      checkboxesShown: !!(this as any).args?.multiSelectShown as boolean,
       // Keyboard navigation: the row highlighted with the keys and not yet
       // selected (its index field value), and the timer that selects it
       keyboardRowId: null as unknown,
       // The last row the keys moved to: kept in view when its page is drawn again
       keyboardShownId: null as unknown,
       keySelectTimer: null as ReturnType<typeof setTimeout> | null,
+      // Nonce of the last move between levels this table made or followed
+      lastLevelNonce: 0,
       // Position (over all pages) of the row the keys moved to while its page
       // is being fetched, the page asked for and when
       keyNavTarget: null as number | null,
@@ -406,6 +424,10 @@ export default defineComponent({
     }
   },
   computed: {
+    /** The table is part of a chain of levels (Enter down, Backspace up) */
+    hasLevel(): boolean {
+      return typeof this.args.level === 'number' && !!this.args.levelIdentifier
+    },
     // Buttons and chips in the table's dialogs take the app's primary colour
     accentColor(): string {
       return this.streamlitDataStore.theme?.primaryColor || '#1976d2'
@@ -677,6 +699,8 @@ export default defineComponent({
         return
       }
 
+      if (this.holdForPick(newHash)) return
+
       // Update our local hash tracker
       this.lastDataHash = newHash
 
@@ -786,6 +810,16 @@ export default defineComponent({
           return
         }
 
+        // Rows held after a click (holdForPick) keep their page as it is too
+        if (this.pickHoldBlocks()) {
+          if (!this.heldPagination) this.heldPagination = { old: oldState }
+          return
+        }
+        if (this.heldPagination) {
+          oldState = this.heldPagination.old
+          this.heldPagination = null
+        }
+
         // Try to inject data if table is empty (handles case where tableBuilt fired before paginationState was available)
         // Pass newState directly to bypass Vue's computed property timing issue
         // (watchers receive new values before computed properties re-evaluate)
@@ -814,7 +848,12 @@ export default defineComponent({
           tab.redraw(true)
           // Trigger setPage to refresh pagination counter (Showing X of Y rows)
           // setMaxRows/setMaxPage update internal state but don't trigger _setPageCounter()
-          tab.setPage(newState.page || 1).catch(() => {})
+          // The page is the one just served (new rows arrived): no Loading overlay
+          const keptScroll = this.keptScroll()
+          this.quietReload = true
+          tab.setPage(newState.page || 1).then(() => this.restoreScroll(keptScroll)).catch(() => {})
+          this.quietReload = false
+          this.restoreScroll(keptScroll)
         }
 
         // Sync client's requested state with server's confirmed state
@@ -886,6 +925,14 @@ export default defineComponent({
     this.drawTable()
     this.initializeTeleport()
     this.initializeGoTo()
+    if (this.hasLevel && this.args.levelIdentifier) {
+      const identifier = this.args.levelIdentifier
+      this.onLevelMove(this.selectionStore.$state[identifier], true)
+      this.$watch(
+        () => this.selectionStore.$state[identifier],
+        (value: unknown) => this.onLevelMove(value)
+      )
+    }
     // A new selection of these identifiers starts the rows in the initial order
     for (const identifier of this.args.resetSortOn || []) {
       this.$watch(
@@ -915,6 +962,7 @@ export default defineComponent({
     }
   },
   beforeUnmount() {
+    if (this.pickHoldTimer) clearTimeout(this.pickHoldTimer)
     if (this.searchTimer) clearTimeout(this.searchTimer)
     if (this.keySelectTimer) clearTimeout(this.keySelectTimer)
     if (this.keyNavCheckTimer) clearTimeout(this.keyNavCheckTimer)
@@ -1304,7 +1352,7 @@ export default defineComponent({
         if (!this.isServerSidePagination) {
           this.selectDefaultRow()
         }
-        this.applyFilters()
+        this.applyFilters({ onlyIfChanged: true })
 
         // Update Streamlit iframe height after table is rendered
         // Use specified height if provided, otherwise auto-calculate
@@ -1344,6 +1392,10 @@ export default defineComponent({
       this.tabulator.on('rowClick', (e: Event, row: any) => {
         this.onRowClick(row)
       })
+      // A double click goes one level down, as Enter does
+      this.tabulator.on('rowDblClick', () => {
+        if (this.hasLevel) this.goLevel('down')
+      })
 
       // Ensure visual selection matches selection state after render.
       // Only sync if no row is currently selected to avoid infinite loops
@@ -1371,8 +1423,7 @@ export default defineComponent({
           const sortDir = sorters[0].dir as 'asc' | 'desc'
 
           // Check if sort actually changed
-          const cachedSortCol = this.paginationState?.sort_column || ''
-          const cachedSortDir = this.paginationState?.sort_dir || 'asc'
+          const { column: cachedSortCol, dir: cachedSortDir } = this.servedSort()
 
           if (sortColumn === cachedSortCol && sortDir === cachedSortDir) {
             console.log(`[TabulatorTable ${this.args.title}] dataSorting: sort unchanged, skipping`)
@@ -1467,8 +1518,8 @@ export default defineComponent({
 
       // Check if we already have data for this request (initial load or same page/sort)
       // This happens when Python sends initial data before Tabulator calls ajaxRequestFunc
-      const cachedSortCol = this.paginationState?.sort_column || ''
-      const cachedSortDir = this.paginationState?.sort_dir || 'asc'
+      const servedSortCol = this.paginationState?.sort_column || ''
+      const { column: cachedSortCol, dir: cachedSortDir } = this.servedSort()
       const requestedSortCol = sortColumn || ''
       const sortMatch = cachedSortCol === requestedSortCol && cachedSortDir === sortDir
 
@@ -1496,17 +1547,27 @@ export default defineComponent({
         // Without this, Vue's selection store would have stale page number
         // (e.g., after Python navigates to page 38, Vue's store still had page 1)
         const paginationIdentifier = this.args.paginationIdentifier
-        if (paginationIdentifier) {
+        // While Python has no pagination for this table it serves the table's
+        // default page, which is the page shown: writing it down would only
+        // cost the page a rerun on first load
+        const stored = paginationIdentifier ? (this.selectionStore.$state[paginationIdentifier] as any) : null
+        if (paginationIdentifier && stored != null) {
+          // Rows served in the initialSort order keep the sort they were asked
+          // with, so the table's own default sort is no new pagination
+          const keepSort = !servedSortCol
           this.selectionStore.updateSelection(paginationIdentifier, {
             page,
             page_size: pageSize,
-            sort_column: sortColumn,
-            sort_dir: sortDir,
+            sort_column: keepSort ? stored.sort_column : sortColumn,
+            sort_dir: keepSort ? stored.sort_dir : sortDir,
             column_filters: this.currentColumnFilters,
               ...this.viewFiltersPatch,
           })
         }
         this.quietReload = false
+        // A page the table holds already never shows the Loading overlay, even
+        // when a load started before it (and blocked by it) had shown one
+        ;(this.tabulator as any)?.clearAlert?.()
 
         // Use setTimeout(0) to delay resolution to next tick
         // This allows Tabulator's internal state machine to complete setup
@@ -1950,13 +2011,17 @@ export default defineComponent({
               const row = rows.find(r => r.getData()[indexField] === rowId)
               if (row) {
                 row.select()
-                // Use setPageToRow() for pagination (navigates to correct page), then scroll within page
-                if (this.tabulator?.options.pagination) {
-                  this.tabulator.setPageToRow(rowId as string | number).then(() => {
+                const scrollKey = `${identifier}=${String(selectedValue)}`
+                if (scrollKey !== this.scrolledSelection) {
+                  this.scrolledSelection = scrollKey
+                  // Use setPageToRow() for pagination (navigates to correct page), then scroll within page
+                  if (this.tabulator?.options.pagination) {
+                    this.tabulator.setPageToRow(rowId as string | number).then(() => {
+                      row.scrollTo(this.selectionScrollPosition, false).catch(() => {})
+                    }).catch(() => {})
+                  } else {
                     row.scrollTo(this.selectionScrollPosition, false).catch(() => {})
-                  }).catch(() => {})
-                } else {
-                  row.scrollTo(this.selectionScrollPosition, false).catch(() => {})
+                  }
                 }
                 // KEY: Don't call updateSelection - Python already set it
                 selectedFromState = true
@@ -2078,6 +2143,47 @@ export default defineComponent({
      * Select a row (already highlighted) as a click does: set the selections
      * of ``interactivity`` and ``on_select`` to it.
      */
+    /**
+     * Whether rows that arrived must wait: after a click, rows Python drew
+     * before the click reached it do not start at the rows clicked in, and
+     * would move them away until its answer comes. They wait for that answer
+     * (or a few seconds), then the newest rows are shown.
+     */
+    // Whether the rows that came in are held after a click (see holdForPick)
+    pickHoldBlocks(): boolean {
+      const hold = this.pickHold
+      if (!hold) return false
+      const first = this.tableData[0]
+      return Date.now() <= hold.until && !(first && String(first[hold.column]) === hold.value)
+    },
+
+    holdForPick(newHash: string): boolean {
+      if (!this.pickHold) return false
+      if (!this.pickHoldBlocks()) {
+        this.pickHold = null
+        this.heldHash = null
+        return false
+      }
+      this.heldHash = newHash
+      if (!this.pickHoldTimer) {
+        this.pickHoldTimer = setTimeout(() => {
+          this.pickHoldTimer = null
+          const held = this.heldHash
+          this.pickHold = null
+          this.heldHash = null
+          if (this.heldPagination) {
+            const paging = (this.$options.watch as any).paginationState
+            ;(typeof paging === 'function' ? paging : paging.handler).call(this, this.paginationState, null)
+          }
+          if (held && held === this.currentDataHash && held !== this.lastDataHash) {
+            const watcher = (this.$options.watch as any).currentDataHash
+            ;(typeof watcher === 'function' ? watcher : watcher.handler).call(this, held, this.lastDataHash)
+          }
+        }, Math.max(0, this.pickHold.until - Date.now()) + 50)
+      }
+      return true
+    },
+
     commitRowSelection(rowData: Record<string, unknown> | undefined, rowIndex: unknown): void {
       const interactivity = this.args.interactivity || {}
       this.$emit('rowSelected', rowIndex)
@@ -2104,10 +2210,35 @@ export default defineComponent({
             }
           }
         }
+        // Name the first row of the page shown, so Python keeps these rows on
+        // screen although rows arrived since they were drawn
+        const paginationIdentifier = this.args.paginationIdentifier as string | undefined
+        const columns = Object.values(interactivity) as string[]
+        const indexField = this.args.tableIndexField as string | undefined
+        const viewColumn = indexField && columns.includes(indexField) ? indexField : columns[0]
+        const top = this.tableData[0]
+        if (selectionChanges && this.isServerSidePagination && paginationIdentifier && viewColumn && top) {
+          this.pickHold = { column: viewColumn, value: String(top[viewColumn]), until: Date.now() + 4000 }
+          this.selectionStore.updateSelection(paginationIdentifier, {
+            page: this.paginationState?.page || 1,
+            page_size: this.paginationState?.page_size || this.args.pageSize || 100,
+            sort_column: this.requestedSortColumn || undefined,
+            sort_dir: this.requestedSortDir,
+            column_filters: this.currentColumnFilters,
+            ...this.viewFiltersPatch,
+            view_top: { column: viewColumn, value: top[viewColumn], at: Date.now() },
+          })
+        }
         for (const [identifier, column] of Object.entries(interactivity)) {
           const value = rowData[column as string]
           this.selectionStore.updateSelection(identifier, value)
         }
+        // A row picked in this table is in view already: the rows coming back
+        // for it do not scroll to it again
+        const first = Object.entries(interactivity).find(
+          ([, column]) => rowData[column as string] !== undefined && rowData[column as string] !== null
+        )
+        if (first) this.scrolledSelection = `${first[0]}=${String(rowData[first[1] as string])}`
       }
 
       // Clear flag after Vue's next tick (after watcher has fired)
@@ -2131,14 +2262,75 @@ export default defineComponent({
       if (this.args.keyboardNavigation === false || !this.tabulator) return
       if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
       const move = KEY_MOVES[event.key]
-      if (!move) return
+      const levelMove = this.hasLevel && (event.key === 'Enter' || event.key === 'Backspace')
+      if (!move && !levelMove) return
       const holder = (this.tabulator as any).rowManager?.element as HTMLElement | undefined
       const target = event.target as HTMLElement | null
       if (!holder || !target || !holder.contains(target)) return
       if (target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return
       event.preventDefault()
       event.stopPropagation()
-      this.stepSelection(move)
+      if (move) this.stepSelection(move)
+      else this.goLevel(event.key === 'Enter' ? 'down' : 'up')
+    },
+
+    /**
+     * Enter (or a double click) goes one level down from the selected row,
+     * Backspace one level up: the move is written to the shared state, where
+     * the table of that level takes the keyboard (and an app may show it).
+     */
+    goLevel(go: 'down' | 'up'): void {
+      const level = this.args.level
+      const identifier = this.args.levelIdentifier
+      if (typeof level !== 'number' || !identifier) return
+      const to = go === 'down' ? level + 1 : level - 1
+      if (to < 0) return
+      if (go === 'down') {
+        // A row the keys reached but did not select yet is selected first
+        if (this.keySelectTimer) {
+          clearTimeout(this.keySelectTimer)
+          this.commitKeyboardRow()
+        }
+        if (!this.tabulator?.getSelectedRows().length) return
+      }
+      const nonce = Math.max(Date.now(), (this.lastLevelNonce || 0) + 1)
+      this.lastLevelNonce = nonce
+      this.selectionStore.updateSelection(identifier, { go, to, from: level, nonce })
+    },
+
+    /** A move to this table's level arrived: give its rows the keyboard. */
+    onLevelMove(value: unknown, onMount = false): void {
+      if (!value || typeof value !== 'object') return
+      const move = value as { to?: unknown, from?: unknown, nonce?: unknown }
+      if (move.to !== this.args.level || move.from === this.args.level) return
+      const nonce = Number(move.nonce)
+      if (!Number.isFinite(nonce) || nonce === this.lastLevelNonce) return
+      // A table drawn later (another view) only follows a move just made
+      if (onMount && Math.abs(Date.now() - nonce) > LEVEL_MOVE_FRESH_MS) return
+      this.lastLevelNonce = nonce
+      this.focusRows()
+    },
+
+    /** Put the keyboard on the rows, highlighting the first one if none is. */
+    focusRows(attempt = 0): void {
+      const holder = (this.tabulator as any)?.rowManager?.element as HTMLElement | undefined
+      if (!holder || !this.tabulator) {
+        if (attempt < 20) setTimeout(() => this.focusRows(attempt + 1), 100)
+        return
+      }
+      if (!holder.hasAttribute('tabindex')) holder.setAttribute('tabindex', '0')
+      // Outlined until the keys leave, so it shows which table they reach
+      const frame = (this.tabulator as any).element as HTMLElement
+      frame.classList.add('level-focus')
+      holder.addEventListener('blur', () => frame.classList.remove('level-focus'), { once: true })
+      holder.focus({ preventScroll: true })
+      try {
+        // The table's frame on the app's page
+        ;(window.frameElement as HTMLElement | null)?.scrollIntoView({ block: 'nearest' })
+      } catch {
+        // Another origin: leave the page where it is
+      }
+      if (!this.tabulator.getSelectedRows().length) this.stepSelection('down')
     },
 
     isCopyKey(event: KeyboardEvent): boolean {
@@ -2403,6 +2595,34 @@ export default defineComponent({
      * Uses Tabulator's replaceData() to preserve scroll position, sorting, and user filters.
      * This is much faster than destroying and recreating the table.
      */
+    // The scroll position of rows refreshed in place while a row is selected:
+    // new rows leave the view where it is (null when the view may move)
+    keptScroll(): number | null {
+      if (!this.isServerSidePagination || this.isNavigatingPages || this.pendingPageNavigation) return null
+      const tab = this.tabulator as any
+      if (!tab) return null
+      if (tab.modules?.page?.page !== (this.paginationState?.page || 1)) return null
+      const interactivity = this.args.interactivity || {}
+      const selected = Object.keys(interactivity).some(
+        (identifier) => this.selectionStore.$state[identifier] !== undefined && this.selectionStore.$state[identifier] !== null
+      )
+      if (!selected) return null
+      return tab.rowManager?.element?.scrollTop ?? null
+    },
+
+    restoreScroll(top: number | null): void {
+      if (top === null) return
+      const put = () => {
+        const holder = (this.tabulator as any)?.rowManager?.element
+        if (holder && holder.scrollTop !== top) holder.scrollTop = top
+      }
+      put()
+      requestAnimationFrame(() => {
+        put()
+        requestAnimationFrame(put)
+      })
+    },
+
     updateTableData(): void {
       // New rows: the row the user unhighlighted is highlighted again
       this.unhighlightedSelection = null
@@ -2438,10 +2658,12 @@ export default defineComponent({
       // replaceData silently replaces all data without updating scroll position, sort or filtering.
       // A table that resets its sort on new rows also starts them at the top (setData)
       const resetRows = this.args.resetSort && !this.isServerSidePagination
+      const keptScroll = this.keptScroll()
       const loaded = resetRows
         ? this.tabulator.setData(this.preparedTableData)
         : this.tabulator.replaceData(this.preparedTableData)
       loaded.then(() => {
+        this.restoreScroll(keptScroll)
         console.log('[TabulatorTable] After replaceData - Tabulator internal state:', {
           hasPageModule: !!tab.modules?.page,
           maxPage: tab.modules?.page?.max,
@@ -2464,7 +2686,7 @@ export default defineComponent({
         // During page navigation, filter state is already correct - calling applyFilters()
         // would incorrectly reset the page to 1 (server-side pagination always resets page)
         if (!this.isNavigatingPages) {
-          this.applyFilters()
+          this.applyFilters({ onlyIfChanged: true })
         }
 
         // Update pagination limits when data changes (filter applied, data refreshed)
@@ -2759,7 +2981,29 @@ export default defineComponent({
       }
     },
 
-    applyFilters(): void {
+    /**
+     * The sort of the rows Python sent. Without a sort column Python sorts by
+     * initialSort, so those rows are already in the order the table asks for
+     * when it is built (Tabulator swaps each initialSort column name for its
+     * column object).
+     */
+    servedSort(): { column: string; dir: string } {
+      const served = this.paginationState?.sort_column
+      if (served) return { column: served, dir: this.paginationState?.sort_dir || 'asc' }
+      const initial = (this.args.initialSort as Array<{ column: any; dir?: string }> | undefined)?.[0]
+      const column: string =
+        typeof initial?.column === 'string'
+          ? initial.column
+          : initial?.column?.getField?.() ?? initial?.column?.field ?? ''
+      return { column, dir: (column && initial?.dir) || 'asc' }
+    },
+    /**
+     * Apply the filters of the dialog. `onlyIfChanged` is for a table that was
+     * built or got new rows: a server-side table then asks Python for rows only
+     * when its filters differ from those it already shows, since every request
+     * costs the page a rerun (on first load, one for each table on the page).
+     */
+    applyFilters({ onlyIfChanged = false }: { onlyIfChanged?: boolean } = {}): void {
       if (!this.tabulator) return
 
       // For server-side pagination, build filter array and send to Python
@@ -2801,6 +3045,7 @@ export default defineComponent({
           }
         })
 
+        if (onlyIfChanged && JSON.stringify(serverFilters) === JSON.stringify(this.currentColumnFilters)) return
         // Store filters and request page 1 of the re-filtered rows
         this.currentColumnFilters = serverFilters
         this.requestFilteredRows()
@@ -3844,6 +4089,12 @@ export default defineComponent({
 .tabulator-col-title,
 .tabulator-cell {
   font-size: 14px;
+}
+
+/* Where the keys went: the table reached from another level, until it loses them */
+.tabulator.level-focus {
+  outline: 2px solid var(--table-accent, #1976d2);
+  outline-offset: 1px;
 }
 
 /* Toolbar above the table: buttons | title | toggle filters.

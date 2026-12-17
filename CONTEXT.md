@@ -53,3 +53,11 @@ A transformation over a quantification matrix — filtering, imputation,
 normalization, statistical testing, enrichment. It has no Vue counterpart, holds no
 selection state, and is not part of the component architecture.
 _Avoid_: utility, processor, pipeline step
+
+**Render option**:
+A view setting of a core component that only changes what the view draws
+(the measure tool, the image format, the zoom kept in the state, peak labels, x
+markers and so on). Never part of the cache configuration; one name, one check
+and the same Vue arguments on every component that offers it
+(`core/render_options.py`).
+_Avoid_: display option, view flag, toolbar option

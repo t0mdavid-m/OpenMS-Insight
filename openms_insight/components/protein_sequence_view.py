@@ -9,7 +9,6 @@ from typing import Any
 import polars as pl
 
 from ..core.base import BaseComponent
-from ..core.image_format import image_format_args, validate_image_format
 from ..core.registry import register_component
 from ..preprocessing.filtering import _make_cache_key
 
@@ -169,6 +168,20 @@ def _modification_library(
     ]
 
 
+def proforma_text(value: Any) -> str:
+    """The ProForma in a ``proforma_identifier`` value: a string, or
+    ``{"text", "by", "n"}`` as the view and its dialog write it."""
+    if isinstance(value, dict):
+        value = value.get("text")
+    return value if isinstance(value, str) else ""
+
+
+def _proforma_available() -> bool:
+    from ..core import proforma
+
+    return proforma.available()
+
+
 def pyopenms_modification_library() -> list[dict[str, Any]]:
     """Every modification in pyOpenMS ``ModificationsDB`` (Unimod and more), as
     the dicts ``modification_library`` takes: ``id`` (the full id, e.g.
@@ -243,6 +256,7 @@ class ProteinSequenceView(BaseComponent):
     """
 
     _component_type: str = "protein_sequence_view"
+    _render_features = ("image_format",)
     # One row holds a whole sequence entry with its spectrum
     _parquet_row_group_size = 64
 
@@ -389,7 +403,15 @@ class ProteinSequenceView(BaseComponent):
                 Accepts isoforms (``P0ACF0-2``) and FASTA identifiers
                 (``sp|P0ACF0|DBHA_ECOLI``).
             proforma_identifier: Identifier holding the shown proteoform as
-                ProForma 2.0, both ways: the view writes it whenever its
+                ProForma 2.0, both ways. A plain string by default: the view
+                writes the text, and a string the app writes is a request.
+                An app that writes ``{"text", "by", "n"}`` instead gets that
+                form back: the app (``by="app"``) and the view's dialog
+                (``"dialog"``) write numbered requests, the view answers with
+                ``by="view"`` and the number of the request it shows, so an
+                answer to an earlier request is told apart from the latest
+                one. The view always writes the form the identifier holds
+                (``proforma_text`` reads the text of either). The view writes it whenever its
                 sequence or modifications change (in the dialog, the residue
                 menus), and a ProForma (or plain sequence) the
                 app writes there becomes the view's sequence, fixed and
@@ -499,8 +521,8 @@ class ProteinSequenceView(BaseComponent):
         self._title = title
         self._annotation_title = annotation_title
         self._svg_filename = svg_filename
-        # Render-time option, kept out of the cache config (see core/image_format.py)
-        self._image_format = validate_image_format(image_format, allow_none=True)
+        # Render-time option, kept out of the cache config (see core/render_options.py)
+        self._set_render_options(image_format=image_format)
         self._accent_color = accent_color
         self._fragment_identifier = fragment_identifier
         # Render-time option, kept out of the cache config
@@ -638,8 +660,12 @@ class ProteinSequenceView(BaseComponent):
         return "sequenceData"
 
     def get_state_dependencies(self) -> list[str]:
-        # Mass and residue selections only change highlighting, done in Vue
-        return list(self._filters.keys())
+        # Mass and residue selections only change highlighting, done in Vue;
+        # the app's ProForma is read here (see _read_app_proforma)
+        deps = list(self._filters.keys())
+        if self._proforma_identifier:
+            deps.append(self._proforma_identifier)
+        return deps
 
     def _selected_row(self, state: dict[str, Any]) -> dict[str, Any] | None:
         """The first row of data matching the filters, or None."""
@@ -661,8 +687,10 @@ class ProteinSequenceView(BaseComponent):
         rows = data.head(1).collect().to_dicts()
         return rows[0] if rows else None
 
-    def _prepare_vue_data(self, state: dict[str, Any]) -> dict[str, Any]:
-        row = self._selected_row(state)
+    def _row_payload(
+        self, row: dict[str, Any] | None
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        """The sequence and spectrum payload of one data row."""
         sequence_data: dict[str, Any] | None = None
         spectrum_data: dict[str, Any] | None = None
         if row is not None:
@@ -687,11 +715,50 @@ class ProteinSequenceView(BaseComponent):
                     spectrum_data["key"] = _json_safe(
                         row.get(self._spectrum_key_column)
                     )
+        return sequence_data, spectrum_data
+
+    def _prepare_vue_data(self, state: dict[str, Any]) -> dict[str, Any]:
+        sequence_data, spectrum_data = self._row_payload(self._selected_row(state))
         payload = {"sequenceData": sequence_data, "spectrumData": spectrum_data}
+        proforma = self._read_app_proforma(state)
+        if proforma is not None:
+            payload["proformaRead"] = proforma
         data_hash = hashlib.md5(
             json.dumps(payload, sort_keys=True, default=str).encode()
         ).hexdigest()
         return {**payload, "_hash": data_hash}
+
+    def _read_app_proforma(self, state: dict[str, Any]) -> dict[str, Any] | None:
+        """The ProForma the app (or the dialog) put in ``proforma_identifier``,
+        read by pyOpenMS (see ``openms_insight.core.proforma``): ``text`` with
+        the result, or with ``error``. None without such a text, for the
+        view's own answer, or without a pyOpenMS that reads ProForma; the view
+        then reads it itself."""
+        if not self._proforma_identifier:
+            return None
+        value = state.get(self._proforma_identifier)
+        # The view's own answer (by="view") is what it shows already: not read
+        # again, so its writes leave the payload alone and cause no further
+        # rerun (the view also ignores it, see externalProForma in Vue)
+        if isinstance(value, dict) and value.get("by") == "view":
+            return None
+        text = proforma_text(value)
+        if not text.strip():
+            return None
+        from ..core import proforma
+
+        if not proforma.available():
+            return None
+        ids = lambda library: [e["id"] for e in library or []]  # noqa: E731
+        try:
+            read = proforma.read_proforma(
+                text,
+                ids(getattr(self, "_modification_library", None)),
+                ids(getattr(self, "_variable_modification_library", None)),
+            )
+        except proforma.ProFormaReadError as e:
+            return {"text": text, "error": str(e)}
+        return {"text": text, **read}
 
     def set_tag(
         self, start: int | None, end: int | None = None
@@ -890,6 +957,9 @@ class ProteinSequenceView(BaseComponent):
             "proformaInput": self._proforma_input,
             "uniprotLookup": self._uniprot_lookup,
             "proformaIdentifier": self._proforma_identifier,
+            "proformaReader": "pyopenms"
+            if self._proforma_identifier and _proforma_available()
+            else None,
             "isotopeErrors": self._isotope_errors,
             "methodIonOptions": self._method_ion_options,
             "unmatchedMasses": self._unmatched_masses,
@@ -898,7 +968,7 @@ class ProteinSequenceView(BaseComponent):
             "settings": self._settings,
             "tag": self._tag,
             "svgFilename": self._svg_filename,
-            **image_format_args(self._image_format),
+            **self._render_option_args(),
             "accentColor": self._accent_color,
             "fragmentIdentifier": self._fragment_identifier,
             "editIdentifier": self._edit_identifier,

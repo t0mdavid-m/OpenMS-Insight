@@ -178,6 +178,7 @@ Table(
 - `filter_presets`: Ready-made filters at the top of the filter dialog, each a check box with a label, optional help and a default state. The same card lists the filters the viewer set (column filters, search), each removed by unticking it. A preset that is on keeps only the rows matching all of its conditions (`{"column", "op", "value"}`, op one of `==`, `!=`, `<=`, `>=`, `<`, `>`, `in`, `not in`) and counts in the filter badge and chips. The sequence view's fragment table uses the same presets.
 - `collapse_columns`: Columns that do not fit the table's width fold into a row overview (default). `False` keeps every column and scrolls the table sideways instead, for a narrow table whose columns all matter. It does not affect the cache.
 - `keyboard_navigation`: Step through the rows with the keyboard once a row is clicked or the table is tabbed to (default: True). Up and Down select the previous and next row, Page Up and Page Down move by the rows in view, Home and End go to the first and last row, across pages. The row reached is highlighted at once and selected, as if clicked, once no key has been pressed for 200 ms, so holding a key down reruns the app once rather than for every row. Keys typed in the search box or a dialog are left alone. `False` turns it off; it does not affect the cache.
+- `level`: Where the table sits in a chain of tables that narrow each other, such as proteins (`0`), their peptides (`1`) and those peptides' spectra (`2`) (default: None). Enter or a double click selects a row and moves the keyboard to the table one level down, outlined until the keys leave it; Backspace moves it one level up. The move is written to `level_identifier` (default `"table_level"`) as `{"go": "down", "to": 1, "from": 0, "nonce": ...}`, so a page that shows the levels on different views reads it to show the table the keys go to; a table drawn there right after the move takes the keyboard. It does not affect the cache.
 - `copy_row`: Ctrl+C (Cmd+C on a Mac) while the table has focus copies the selected row as two tab-separated lines, the shown columns' titles and the row's values, which paste into a spreadsheet as a header and a row (default: True). Text selected in the table is copied as usual. `False` leaves the keys to the browser; it does not affect the cache.
 
 **Filters.** The filter button opens a dialog with a filter per column: values to
@@ -257,6 +258,17 @@ columns come first. The same export is available in Python:
 ```python
 table.export_data()  # whole table, initial sort
 table.export_data(state)  # as rendered for this selection state
+```
+
+**The picked row.** `selected_rows(state)` returns the cached rows the table's
+selection points at, with every column, read from the cache with a lazy scan. An
+app that draws something from the picked row of a large table (the spectrum of a
+PSM) looks it up there instead of keeping the whole table in memory:
+
+```python
+psms = Table(cache_id="psms", cache_path=cache_path)  # loaded from its cache
+# Empty when nothing is picked
+row = psms.selected_rows(state_manager.get_state_for_vue())
 ```
 
 **Excel export.** With `xlsxwriter` installed (`pip install openms-insight[excel]`),
@@ -353,11 +365,15 @@ mirror(state_manager=state_manager, height=600)
 - `svg_filename`: File name (without extension) of the image download (default: `title`, then `mirror_plot`); the format is set as in [Image downloads](#image-downloads-image_format)
 - `measure`, `measure_tolerance`, `measure_residues`: The measure tool, on by default (see [Measuring](#measuring-measure))
 - `peak_labels`: Your own labels on peaks, on by default (see [Peak labels](#peak-labels-peak_labels))
+- `x_markers`, `x_marker_tolerance`: Labelled x positions, as on LinePlot, with a guide across both halves. With `x_marker_tolerance` a marker takes the most intense peak of the top spectrum within it, and its label sits above that peak. Render-time only
+- `top_peak_labels`, `show_top_peak_labels`: The **Label top peaks** button, as on LinePlot, on each side: the m/z of the most intense peaks in view, 10 per side by default (0 removes the button), the lower side's below its sticks. Peaks with an annotation or one of your labels keep only that. Render-time only
 
 **Behavior:**
 - The y-axis auto-rescales to the maximum visible peak when zooming, and overlapping annotation labels are re-evaluated at the new pixel/data ratio so previously hidden labels reappear when there is room (matches LinePlot's zoom behavior)
+- The mouse wheel zooms x around the mouse (y follows), Shift + wheel or a sideways wheel pans x, and so does dragging with the middle button, as on LinePlot; a double-click shows the full view
+- With `interactivity`, Left and Right step the selected peak to the previous or next peak of its spectrum along x, and with Shift to the previous or next labelled one (an annotation or one of your labels), as on LinePlot; the x range pans to keep it in view and its read-out stays until the mouse moves
 - Tick labels show absolute intensity on both sides — the bottom half is flipped only for layout, not for the displayed values
-- Marker traces are kept in addition to stick shapes so Plotly fires `plotly_click` events; the click handler picks the side via `curveNumber` and routes the row's interactivity column value to the shared selection
+- Hovering shows the peak nearest the mouse along x, as on LinePlot: above the axis a peak of the upper spectrum, below it one of the lower, with a dot on the peak top and a box with its x, its intensity (as a positive value) and its annotation. A click selects the peak the box shows, anywhere along its stick; the row's interactivity column value goes to the shared selection
 - In measure mode the two peaks of a measurement must be in the same half; a click in the other half starts a new measurement there
 - `set_top_dynamic_annotations(...)` / `set_bottom_dynamic_annotations(...)` allow another component (e.g. a `SequenceView`) to push fragment-ion annotations into one half without invalidating the cache
 
@@ -546,11 +562,15 @@ ClusteredHeatmap(
 - `colorbar_editor`: The colorbar below the plot opens an editor on click (one, two or three colors, presets, reverse, reset); default True, False keeps `colorscale`
 - Layout: the heatmap fills the component's width. Row labels sit right of the heatmap; when the rows are too close to label them all, every n-th one is labelled (the heading of the label column says which) and long labels are cut. Hovering a cell shows its full row label, sample, group and value
 - `group_colors`: Map group value -> color for the annotation bar. Groups without an explicit color get one from a default palette
+- `interactivity`: Click selection of a row (`id_col`) or a column (`sample_id_field`), see below
 
-**No `filters` or `interactivity`.** Unlike the other components, `ClusteredHeatmap`
-does not participate in cross-component linking: the clustered layout depends on the
-full matrix, so there is nothing sensible to filter. Both arguments are accepted (they are
-part of the shared signature) but have no effect on what is rendered.
+**Click selection, no `filters`.** `interactivity` maps an identifier to `id_col` or
+to `sample_id_field`: a click on a cell sets it to the cell's row label or column
+(sample) label, e.g. `interactivity={"protein": "ProteinName", "sample": "sample_id"}`,
+and the selected row and column are outlined, whichever component selected them. So a
+`Table` or `LinePlot` filtered by `protein` follows clicks in the heatmap. `filters` have
+no effect: the clustered layout depends on the full matrix, so there is nothing
+sensible to filter.
 
 **The matrix must be complete when clustering.** Hierarchical clustering cannot
 compute distances across missing values, so the component raises a `ValueError`
@@ -632,6 +652,7 @@ PCAPlot(
 - `show_ellipses`: Draw a 95% confidence ellipse per group. Only drawn for groups with at least 3 samples
 - `group_colors`: Map group value -> color. Each group is its own trace, so the legend is clickable
 - `pc_x`, `pc_y`: Which components to plot (passed at render time, not cached)
+- `multi_select`: Select several samples with a box or lasso drag (see [Selecting several entries](#selecting-several-entries-multi_select)), e.g. `multi_select={"samples": "sample_id"}`. Render-time only
 
 `filters` and `interactivity` map to columns of the *computed* score table -
 `sample_id`, `group`, and `PC1`..`PCn` - not to columns of the input matrix.
@@ -726,7 +747,17 @@ spectrum(key="spectrum", state_manager=state_manager)
 - `annotated`: the raw peaks, with the signal peaks of the selected mass highlighted and each charge state labelled `z=N`.
 - `ladder`: the masses with a sequence tag drawn as a ladder, set per render with `set_ladder(masses, sequence)`. Clicking a ladder mass shows its raw peaks.
 
+In every view, hovering shows the mass or peak nearest the mouse along x, as on LinePlot: a dot on its top and a box with its mass (or m/z), its intensity and the fragment ions marked there. A click selects the mass the box shows, anywhere along its stick.
+
 **Fragment ions of a sequence view.** With `fragment_matches_identifier=` (or `set_fragment_matches_identifier()` per render) set to the identifier a `ProteinSequenceView` publishes its matched fragments to, the spectrum colours the masses and raw peaks those ions explain by kind (N-terminal, C-terminal, internal) and labels them. Raw peaks are the signal peaks of a matched mass and, for annotated fragments with a charge, the isotope envelope at that charge. The marks follow the sequence view: changing the ion types, the sequence or its modifications updates them. They apply only to the spectrum the matches were made on, compared through the spectrum's first filter column. The **Fragments** button in the toolbar's Show group hides or shows them.
+
+**Top peaks.** `top_peak_labels` (default 10, 0 removes the button) and `show_top_peak_labels` give the **Label top peaks** button of LinePlot: the mass (or m/z) of the most intense peaks in view, placed again on every zoom. Masses that carry an annotation or a fragment-ion label keep only that. Render-time only.
+
+**Your labels and x markers.** `peak_labels` (default `True`) gives the **Label peaks** button of LinePlot: a click on a mass (or raw peak) opens a text box for your own label (see [Peak labels](#peak-labels-peak_labels)). `x_markers` and `x_marker_tolerance` mark x positions (masses, or m/z in the raw-peak views) as on LinePlot, with a **Markers** button that hides them. Render-time only.
+
+**Mouse.** The wheel zooms x around the mouse while y follows the peaks in view, Shift + wheel or a sideways wheel pans x, and so does dragging with the middle button, as on LinePlot. A double-click shows the full view.
+
+**Keys.** In the deconvolved view, once a mass is selected (a click on a mass also gives the plot the keyboard focus), Left and Right select the previous or next mass, and with Shift the previous or next one a fragment ion of the sequence view explains. The selection updates like a click. A view zoomed by hand pans to keep the mass in view, otherwise the view follows the selected mass as it does on a click. The mass's read-out stays until the mouse moves.
 
 ### SeriesPlot
 
@@ -864,10 +895,53 @@ All components accept these common arguments:
 | `cache_path` | `str` | `"."` | Base directory for cache storage |
 | `regenerate_cache` | `bool` | `False` | Force cache regeneration |
 | `height` | `int` | `400` | Component height in pixels (render-time parameter) |
+| `help` | `str` | `None` | Tooltip of an info icon on the view (render-time; `set_help()` or `__call__(help=...)` change it) |
+| `image_format` | `str` | `None` | Format of the image download, on every component that has one (see [Image downloads](#image-downloads-image_format)) |
+| `svg_filename` | `str` | title | File name (without extension) of the image download, on every component that has one |
+
+### Which component offers what
+
+The view options below work the same way on every component that offers them:
+one argument name, one check, the same Vue arguments, and none of them is part of
+the cache configuration (changing one never rebuilds a cache). They are listed in
+one table in `openms_insight/core/render_options.py`; a component names the ones
+its view implements in `_render_features`. Passing one to a component that does
+not offer it draws a warning naming the components that do (it used to be stored
+silently and had no effect).
+
+| | Measure | Residue matching | Zoom in state | Pin zoom | Peak labels | Top peak labels | X markers | m/z window | USI | Stepper | Multi-select | Click selection |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `LinePlot` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | | ✓ |
+| `MirrorPlot` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | | ✓ |
+| `DeconvolvedSpectrum` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | | | ✓ | | ✓ |
+| `SeriesPlot` | ✓ | | ✓ | | | | | | | ✓ | | ✓ |
+| `Heatmap` / `PeakMap` | ✓ | | ✓¹ | | | | | | | ✓ | ✓ | ✓ |
+| `VolcanoPlot` | ✓ | | ✓ | | | | | | | ✓ | ✓ | ✓ |
+| `PCAPlot` | ✓ | | ✓ | | | | | | | ✓ | ✓ | ✓ |
+| `ClusteredHeatmap` | | | | | | | | | | | ✓ | ✓ (row or column) |
+| `Plot3D` | | | | | | | | | | ✓ | | ✓ |
+| `Table` | | | | | | | | | | | ✓ | ✓ |
+| `SequenceView`, `ProteinSequenceView`, `ProteinStructureView` | | | | | | | | | | | | ✓ |
+
+Arguments: Measure `measure`; Residue matching `measure_tolerance`, `measure_residues`;
+Zoom in state `zoom_identifier`; Pin zoom `keep_zoom`; Peak labels `peak_labels`; Top
+peak labels `top_peak_labels`, `show_top_peak_labels`; X markers `x_markers`,
+`x_marker_tolerance`; m/z window `window_identifier`, `window_tolerance`; USI `usi`;
+Stepper `stepper`; Multi-select `multi_select`; Click selection `interactivity`. Every
+component except `Table` has an image download (`image_format`, `svg_filename`).
+
+¹ `Heatmap` always keeps its zoom in the state (default identifier `heatmap_zoom`),
+because the zoom picks the resolution of its data; the identifier is part of its cache.
+
+What is left out, and why: the stick-spectrum tools (pin zoom, peak labels, top peak
+labels, x markers, m/z window, USI) need peaks along an x axis; `ClusteredHeatmap`
+(categorical axes, no distance between samples) and `Plot3D` (a click in 3D picks no
+comparable points) have no measure tool; `ClusteredHeatmap` has no zoom state, since
+its scroll zoom is off (see its section).
 
 ### Selecting several entries (`multi_select`)
 
-`Table`, `VolcanoPlot`, `Heatmap` and `ClusteredHeatmap` take
+`Table`, `VolcanoPlot`, `Heatmap`, `PCAPlot` and `ClusteredHeatmap` take
 `multi_select={identifier: column}`. The user then picks several rows or points at
 once, and the identifier holds the sorted distinct values of `column` over them
 (None when nothing is picked). Components with the same identifier show and change
@@ -882,6 +956,7 @@ picked proteins, and the same works for masses, scans or any other column.
 | `Table` | A check mark button in the toolbar shows a check box per row (hidden until then); Shift-click ticks a range; the header box ticks every row passing the filters (on a paginated table, in Python over all pages). Selected rows are marked by a bar on the left whether or not the boxes are shown |
 | `VolcanoPlot` | Box or lasso select in the plot toolbar (Shift adds). With `selection_presets=True`, buttons above the plot select **All changed**, **Up** or **Down** at the plot's cut-offs; `preset_labels={"up": ..., "down": ..., "changed": ..., "clear": ...}` renames them |
 | `Heatmap` | Box or lasso select in the plot toolbar (Shift adds); the region is resolved in Python on the full data, not the downsampled level shown; every point of the picked entries is marked |
+| `PCAPlot` | Box or lasso select in the plot toolbar (Shift adds); any column of the score table (`sample_id`, `group`, `PC1`..); selected samples are ringed. Render-time only |
 | `ClusteredHeatmap` | Box or lasso select over rows (the column must be `id_col`); selected rows are outlined |
 
 Each plot's toolbar gets a **Clear selection** button, with the number of selected points on it.
@@ -898,6 +973,15 @@ table = Table(..., multi_select={"proteins": "accession"})
 picked_only = Table(..., filters={"proteins": "accession"})  # the picked rows
 picked = state_manager.get_selection("proteins")  # e.g. ["P0A6Y8", "P0A7V0"] or None
 ```
+
+### Hover read-out
+
+Every 2D plot shows its hover values the same way: a dot on the point and a small box beside it in the plot's theme colours, flipped to the left near the right edge.
+
+- **Stick spectra** (LinePlot, MirrorPlot, DeconvolvedSpectrum): the peak nearest the mouse along x, anywhere in the plot's height, and a click selects that peak anywhere along its stick. The sections of those components give the details.
+- **Point plots** (Heatmap, VolcanoPlot, PCAPlot, SeriesPlot lines, markers and bars): the point the mouse is on, with the plot's hover text (`hover_column`, `label_column`, the sample) and its x and y. Clicks select as before.
+
+SeriesPlot boxes keep their quartile read-out, and ClusteredHeatmap and Plot3D their own hover.
 
 ### Plot toolbar
 
@@ -981,7 +1065,7 @@ have no measure tool.
 
 ### Peak labels (`peak_labels`)
 
-`LinePlot` and `MirrorPlot` have a **Label peaks** button (a tag) in their plot
+`LinePlot`, `MirrorPlot` and `DeconvolvedSpectrum` have a **Label peaks** button (a tag) in their plot
 toolbar, next to the ruler. It is on by default; `peak_labels=False` removes it.
 In label mode a click on a peak opens a small text box at the peak: type a label,
 Enter keeps it and Esc closes the box. Clicking one of your labels opens it again
@@ -1089,8 +1173,8 @@ LinePlot(
 The toolbar button's tooltip reads "Download as SVG" (or PNG, JPEG, WebP). SVG keeps the
 size the plots always had; PNG, JPEG and WebP are drawn at twice the size the
 view has on screen. A browser that cannot write WebP from a page (Safari) saves
-PNG instead. The file name comes from `svg_filename` where a component has it
-(otherwise its title); the extension follows the format.
+PNG instead. The file name comes from `svg_filename`, which every component with
+a download takes (otherwise its title; `ProteinStructureView`: the accession shown); the extension follows the format.
 
 Inside a Streamlit session `set_image_format()` is kept per session, so users
 of one app can pick different formats; outside a session it is process wide.

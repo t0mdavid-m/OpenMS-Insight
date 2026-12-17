@@ -10,7 +10,9 @@ from .components.deconvolved_spectrum import DeconvolvedSpectrum
 from .components.heatmap import Heatmap
 from .components.lineplot import LinePlot
 from .components.mirrorplot import MirrorPlot
+from .components.oligomer_table import OligomerTable
 from .components.pca import PCAPlot
+from .components.peak_map import PeakMap
 from .components.plot3d import Plot3D
 from .components.protein_sequence_view import (
     ProteinSequenceView,
@@ -33,7 +35,7 @@ from .rendering.bridge import (
     get_component_annotations,
 )
 
-__version__ = "0.7.7"
+__version__ = "0.7.14"
 
 __all__ = [
     # Core
@@ -47,6 +49,7 @@ __all__ = [
     "Table",
     "LinePlot",
     "Heatmap",
+    "PeakMap",
     "ClusteredHeatmap",
     "VolcanoPlot",
     "SequenceView",
@@ -59,6 +62,7 @@ __all__ = [
     "ProteinSequenceView",
     "pyopenms_modification_library",
     "ProteinStructureView",
+    "OligomerTable",
     # Utilities
     "get_component_annotations",
     "clear_component_annotations",
