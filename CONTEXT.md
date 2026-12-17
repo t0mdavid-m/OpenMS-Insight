@@ -61,3 +61,11 @@ markers and so on). Never part of the cache configuration; one name, one check
 and the same Vue arguments on every component that offers it
 (`core/render_options.py`).
 _Avoid_: display option, view flag, toolbar option
+
+**Session store**:
+The mapping that holds the engine's per-user state: a `StateManager`'s selection
+state and a paginated table's bookkeeping. `st.session_state` under Streamlit;
+any other host makes its own current with `use_session_store` while it handles
+a session (`core/session.py`). Engine code reads it through
+`get_session_store`, never through `st.session_state`.
+_Avoid_: session state (that is Streamlit's), context, store
