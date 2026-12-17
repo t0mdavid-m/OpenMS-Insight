@@ -23,7 +23,7 @@
 <script lang="ts">
 import { defineComponent, type PropType } from 'vue'
 import Plotly from '@/plotly/basic'
-import { getHost, type Theme } from '@/host'
+import type { Theme } from '@/host'
 import { useStreamlitDataStore } from '@/stores/streamlit-data'
 import { useSelectionStore } from '@/stores/selection'
 import type { LinePlotComponentArgs, PlotData } from '@/types/component'
@@ -1123,9 +1123,9 @@ export default defineComponent({
         // Update Streamlit iframe height after plot is rendered
         this.$nextTick(() => {
           if (this.args.height) {
-            getHost().setHeight(this.args.height)
+            this.$viewHost.setHeight(this.args.height)
           } else {
-            getHost().setHeight()
+            this.$viewHost.setHeight()
           }
         })
 

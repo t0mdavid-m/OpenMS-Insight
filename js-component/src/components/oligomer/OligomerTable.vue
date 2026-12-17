@@ -259,7 +259,7 @@
 
 <script lang="ts">
 import { defineComponent, type PropType } from 'vue'
-import { getHost, type Theme } from '@/host'
+import type { Theme } from '@/host'
 import { useStreamlitDataStore } from '@/stores/streamlit-data'
 import type { OligomerTableComponentArgs } from '@/types/component'
 import { publishRowFill, rowFillExtra, watchRow } from '@/utils/rowFill'
@@ -382,12 +382,12 @@ export default defineComponent({
         // A row picked elsewhere (on a spectrum) opens its tab
         if (JSON.stringify(selected) !== JSON.stringify(this.selected)) this.tab = null
         this.selected = selected
-        this.$nextTick(() => getHost().setHeight())
+        this.$nextTick(() => this.$viewHost.setHeight())
       },
       immediate: true,
     },
     narrow() {
-      this.$nextTick(() => getHost().setHeight())
+      this.$nextTick(() => this.$viewHost.setHeight())
     },
   },
   mounted() {
@@ -396,7 +396,7 @@ export default defineComponent({
     // Follows the width (narrow layout) and the height (an open menu, more structures)
     this.resizeObserver = new ResizeObserver(() => {
       this.narrow = el.clientWidth < NARROW
-      getHost().setHeight()
+      this.$viewHost.setHeight()
     })
     this.resizeObserver.observe(el)
     document.addEventListener('click', this.closeMenu)

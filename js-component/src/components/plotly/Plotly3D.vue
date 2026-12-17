@@ -8,7 +8,7 @@
 <script lang="ts">
 import { defineComponent, type PropType } from 'vue'
 import Plotly from '@/plotly/gl3d'
-import { getHost, type Theme } from '@/host'
+import type { Theme } from '@/host'
 import { useStreamlitDataStore } from '@/stores/streamlit-data'
 import { useSelectionStore } from '@/stores/selection'
 import type { Plot3DComponentArgs } from '@/types/component'
@@ -564,7 +564,7 @@ export default defineComponent({
         // No "double-click to isolate" notice on a legend click
         showTips: false,
       } as Partial<Plotly.Config>)
-      this.$nextTick(() => getHost().setHeight())
+      this.$nextTick(() => this.$viewHost.setHeight())
     },
   },
 })

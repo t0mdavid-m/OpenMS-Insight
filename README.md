@@ -1304,6 +1304,21 @@ the linked views directly, without rerunning a script. A complete example is
 [`examples/server_app.py`](examples/server_app.py). The engine, the components
 and their caches import and run without Streamlit installed.
 
+The views also come as a custom element, `<openms-insight-view>`, for any web
+page or framework (React, Angular, plain HTML). Build the library with
+`npm run build-lib` in `js-component` (output in `js-component/lib/`), then:
+
+```html
+<link rel="stylesheet" href="lib/openms-insight-views.css">
+<script type="module" src="lib/openms-insight-views.js"></script>
+<openms-insight-view server="ws://127.0.0.1:8000/ws" session="s1" view="spectra">
+</openms-insight-view>
+```
+
+Views with the same `server` and `session` share their selections. Vue is
+bundled. `server.run(lib_dir="js-component/lib")` also serves the library and a
+page at `/elements` that shows every view this way.
+
 ## Differential Expression Analysis
 
 `openms_insight.analysis` is the pipeline that feeds `VolcanoPlot`, `PCAPlot` and

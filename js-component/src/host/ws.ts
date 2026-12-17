@@ -36,14 +36,37 @@ function decodeTables(value: unknown): unknown {
   )
 }
 
-export function createWsHost(location: Location = window.location): ViewHost {
+export interface WsHostOptions {
+  /** The server's WebSocket endpoint, e.g. ws://127.0.0.1:8000/ws */
+  url: string
+  view: string
+  session: string
+  /** Called with the height the view needs, in pixels. */
+  onHeight: (px: number) => void
+  /** The height of the view's content, for a view that asks to fit it. */
+  measure: () => number
+}
+
+/** Options for a view in an iframe of the server's page (/view/index.html). */
+export function frameOptions(location: Location = window.location): WsHostOptions {
   const params = new URLSearchParams(location.search)
   const view = params.get('view') ?? ''
-  const session = params.get('session') ?? ''
-  const scheme = location.protocol === 'https:' ? 'wss' : 'ws'
-  // The page and the bundle are served by the same server: /view/index.html
-  const base = new URL('../ws', location.href)
-  base.protocol = `${scheme}:`
+  const url = new URL('../ws', location.href)
+  url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
+  url.search = ''
+  return {
+    url: url.toString(),
+    view,
+    session: params.get('session') ?? '',
+    onHeight: (height) =>
+      window.parent.postMessage({ type: 'openms-insight:height', view, height }, '*'),
+    measure: () => Math.ceil(document.documentElement.scrollHeight),
+  }
+}
+
+export function createWsHost(options: WsHostOptions): ViewHost {
+  const { view, session } = options
+  const base = new URL(options.url)
   base.search = new URLSearchParams({ view, session }).toString()
 
   const handlers = new Set<(update: RenderUpdate) => void>()
@@ -68,8 +91,8 @@ export function createWsHost(location: Location = window.location): ViewHost {
 
   return {
     setHeight(px?: number): void {
-      const height = px ?? Math.ceil(document.documentElement.scrollHeight)
-      window.parent.postMessage({ type: 'openms-insight:height', view, height }, '*')
+      const height = px ?? options.measure()
+      if (height > 0) options.onHeight(height)
     },
     ready(): void {
       if (socket === null) connect()

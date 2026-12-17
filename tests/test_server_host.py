@@ -192,3 +192,33 @@ def test_jsonable_has_no_nan_or_numpy():
         "b": 3,
         "c": [1.5],
     }
+
+
+def test_elements_page_serves_the_views_library(app, tmp_path, dist):
+    from openms_insight.hosts.server import InsightServer
+
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    (lib / "openms-insight-views.js").write_text("export {}")
+    (lib / "openms-insight-views.css").write_text("")
+    server = InsightServer(title="Elements")
+    server.add(
+        "spectra",
+        Table(
+            cache_id="el_t",
+            cache_path=str(tmp_path),
+            data=pl.LazyFrame({"scan_id": [1]}),
+        ),
+    )
+    client = TestClient(server.app(lib_dir=lib))
+    page = client.get("/elements").text
+    assert '<openms-insight-view view="spectra"' in page
+    assert "lib/openms-insight-views.js" in page
+    assert client.get("/lib/openms-insight-views.js").status_code == 200
+    # Without a library there is no elements page
+    assert TestClient(server.app()).get("/elements").status_code == 404
+
+
+def test_missing_views_library_is_reported(dist, tmp_path):
+    with pytest.raises(FileNotFoundError, match="build-lib"):
+        InsightServer().app(lib_dir=tmp_path / "nowhere")

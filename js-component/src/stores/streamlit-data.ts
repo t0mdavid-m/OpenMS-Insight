@@ -9,7 +9,7 @@ import { defineStore } from 'pinia'
 import { markRaw } from 'vue'
 import { Vector } from 'apache-arrow'
 import { useSelectionStore } from '@/stores/selection'
-import { getHost, type HostTable, type RenderUpdate, type Theme } from '@/host'
+import type { HostTable, RenderUpdate, Theme } from '@/host'
 import type { ComponentLayout, StreamlitData } from '@/types/component'
 
 /** An Arrow Vector, from this bundle's apache-arrow or another copy of it. */
@@ -194,7 +194,7 @@ export const useStreamlitDataStore = defineStore('streamlit-data', {
           this.renderData.args.components = newData.args.components
         }
         for (const [key, value] of Object.entries(newData.args as StreamlitData)) {
-          if (!getHost().isTable(value)) this.dataForDrawing[key] = value
+          if (!this.$viewHost.isTable(value)) this.dataForDrawing[key] = value
         }
         return
       }
@@ -232,7 +232,7 @@ export const useStreamlitDataStore = defineStore('streamlit-data', {
         // can each contribute their data (tableData, heatmapData, plotData, etc.)
         const data = newData.args as StreamlitData
         Object.entries(data).forEach(([key, value]) => {
-          if (getHost().isTable(value)) {
+          if (this.$viewHost.isTable(value)) {
             // Use column-based parsing for plot data (LinePlot's `plotData`,
             // MirrorPlot's `plotDataTop`/`plotDataBottom`) — more efficient for plotting.
             // Use row-based parsing for tableData (needed for Tabulator) and

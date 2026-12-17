@@ -103,6 +103,13 @@ jobs:
           cd js-component
           npm run type-check
 
+      - name: Build the views library (<openms-insight-view>)
+        run: |
+          cd js-component
+          npm run build-lib
+          test -f lib/openms-insight-views.js
+          test -f lib/openms-insight-views.css
+
   contracts:
     runs-on: ubuntu-latest
     steps:

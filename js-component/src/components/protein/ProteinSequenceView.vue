@@ -630,7 +630,7 @@
 import HelpIcon from '@/components/common/HelpIcon.vue'
 import { defineComponent, toRaw, type PropType } from 'vue'
 import FullscreenButton from '@/components/FullscreenButton.vue'
-import { getHost, type Theme } from '@/host'
+import type { Theme } from '@/host'
 import { useStreamlitDataStore } from '@/stores/streamlit-data'
 import { useSelectionStore } from '@/stores/selection'
 import { useModificationStore } from '@/stores/variable-modification'
@@ -1668,7 +1668,7 @@ export default defineComponent({
     this.recomputeFragments()
     // The view grows and shrinks with the sequence and the fragment table:
     // keep the frame fitted to it
-    this.resizeObserver = new ResizeObserver(() => getHost().setHeight())
+    this.resizeObserver = new ResizeObserver(() => this.$viewHost.setHeight())
     this.resizeObserver.observe(document.body)
     const grid = this.$refs.sequenceGrid as HTMLElement | undefined
     if (grid) {

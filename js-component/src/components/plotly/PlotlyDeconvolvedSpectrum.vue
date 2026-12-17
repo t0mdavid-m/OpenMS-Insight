@@ -39,7 +39,7 @@
  */
 import { defineComponent, type PropType } from 'vue'
 import Plotly from '@/plotly/basic'
-import { getHost, type Theme } from '@/host'
+import type { Theme } from '@/host'
 import { useStreamlitDataStore } from '@/stores/streamlit-data'
 import { useSelectionStore } from '@/stores/selection'
 import type { DeconvolvedSpectrumComponentArgs, FragmentMatches } from '@/types/component'
@@ -2032,7 +2032,7 @@ export default defineComponent({
       if (this.keyTipIndex !== undefined && this.keyTipIndex === this.selectedMassIndex && this.steppable) {
         this.hover.showIndex(this.keyTipIndex)
       }
-      this.$nextTick(() => getHost().setHeight())
+      this.$nextTick(() => this.$viewHost.setHeight())
     },
     async renderEmpty(): Promise<void> {
       const element = document.getElementById(this.id)
@@ -2052,7 +2052,7 @@ export default defineComponent({
         },
         { staticPlot: true }
       )
-      this.$nextTick(() => getHost().setHeight())
+      this.$nextTick(() => this.$viewHost.setHeight())
     },
   },
 })
