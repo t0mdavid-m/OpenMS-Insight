@@ -3,14 +3,16 @@ import { createPinia } from 'pinia'
 import App from './App.vue'
 import { setHost } from './host'
 import { streamlitHost } from './host/streamlit'
+import { createWsHost } from './host/ws'
 
 // Vuetify
 import '@mdi/font/css/materialdesignicons.css'
 import 'vuetify/styles'
 import { createVuetify } from 'vuetify'
 
-// This bundle runs inside Streamlit
-setHost(streamlitHost)
+// Inside Streamlit unless the page that loads the view names another host
+const hostName = new URLSearchParams(window.location.search).get('host')
+setHost(hostName === 'ws' ? createWsHost() : streamlitHost)
 
 const app = createApp(App)
 

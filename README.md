@@ -1280,6 +1280,30 @@ loaded inside the components when the app declares them with
 `[[theme.fontFaces]]`. The primary colour is used for the selected table row,
 check boxes and the buttons in the table dialogs.
 
+## Without Streamlit
+
+The same components run on a plain web page served over WebSockets
+(`openms_insight.hosts.server`, an early step of
+[ADR 0002](docs/adr/0002-host-independent-views.md)):
+
+```bash
+pip install "openms-insight[server]"
+```
+
+```python
+from openms_insight.hosts.server import InsightServer
+
+server = InsightServer(title="Spectra")
+server.add("spectra", spectra_table, height=300)  # any component
+server.add("spectrum", spectrum_plot)  # linked by its filters
+server.run(port=8000)  # http://127.0.0.1:8000
+```
+
+Each browser tab gets its own selection state, and a click in one view redraws
+the linked views directly, without rerunning a script. A complete example is
+[`examples/server_app.py`](examples/server_app.py). The engine, the components
+and their caches import and run without Streamlit installed.
+
 ## Differential Expression Analysis
 
 `openms_insight.analysis` is the pipeline that feeds `VolcanoPlot`, `PCAPlot` and
