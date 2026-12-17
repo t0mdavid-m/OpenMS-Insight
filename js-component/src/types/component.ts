@@ -513,6 +513,8 @@ export interface MirrorPlotComponentArgs
   styling?: MirrorPlotStyling
   config?: Record<string, unknown>
   height?: number
+  /** Start with each spectrum as % of its highest peak (Relative button) */
+  relativeIntensity?: boolean
 }
 
 export interface MirrorPlotStyling {

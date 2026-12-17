@@ -366,6 +366,7 @@ mirror(state_manager=state_manager, height=600)
 - `svg_filename`: File name (without extension) of the image download (default: `title`, then `mirror_plot`); the format is set as in [Image downloads](#image-downloads-image_format)
 - `measure`, `measure_tolerance`, `measure_residues`: The measure tool, on by default (see [Measuring](#measuring-measure))
 - `peak_labels`: Your own labels on peaks, on by default (see [Peak labels](#peak-labels-peak_labels))
+- `relative_intensity`: Start with each half shown as a percentage of its own highest peak (default `False`), so a theoretical spectrum and a measured one share one scale. The **Relative** button in the plot toolbar switches between relative and absolute intensities, the y axis title follows, and the zoom stays; measurements and your labels are dropped on a switch, as for new spectra. Render-time only, like `keep_zoom`
 - `x_markers`, `x_marker_tolerance`: Labelled x positions, as on LinePlot, with a guide across both halves. With `x_marker_tolerance` a marker takes the most intense peak of the top spectrum within it, and its label sits above that peak. Render-time only
 - `top_peak_labels`, `show_top_peak_labels`: The **Label top peaks** button, as on LinePlot, on each side: the m/z of the most intense peaks in view, 10 per side by default (0 removes the button), the lower side's below its sticks. Peaks with an annotation or one of your labels keep only that. Render-time only
 
