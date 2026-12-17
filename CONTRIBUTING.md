@@ -640,12 +640,13 @@ stays out.
 Full screen has three view modes, chosen in the bar at the top:
 
 - **This view**: the view alone, filling the screen.
-- **Side by side**: the view on one half of the screen and the page's other views
-  on the other. They keep their layout from the page, closed up where the view
-  was, and are scaled down together to fit their half; they stay linked, so a
-  selection in the large view updates them and the other way round. The divider
-  sets the view's width (the others grow or shrink with their half), **⇄ Swap
-  sides** moves the view to the other side.
+- **Side by side**: the view over the full height of one half of the screen and
+  the page's other views as tiles on the other half, arranged like the linked
+  panel: drag a tile's title onto another to swap them (onto the large view to
+  swap with it), **Main** makes a tile the large view, **✕** hides a tile (its
+  chip in the bar brings it back). The tiles fill their half in as many columns as
+  it has room for and collapse into one column when it is narrow. The divider sets
+  the view's width, **⇄ Swap sides** moves the view to the other side.
 - **Linked panel**: the view with every view linked to it, arranged by the viewer.
   **Focus, Grid, Columns, Rows** choose the layout; Focus shows one view large and
   the others beside it, its divider sets the large view's width. Dragging a view by

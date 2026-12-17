@@ -4,8 +4,8 @@
  * Full screen used to put one view's frame in full screen, which shows that
  * view alone. Here the page holding the frames goes full screen instead, and
  * the frames are laid over it as tiles, in one of three view modes: the view
- * alone; side by side, the view on one part of the screen and the page's other
- * views on the other, in their page layout scaled down to fit; or every view linked to it (its panel),
+ * alone; side by side, the view over the full height of one part of the
+ * screen and the page's other views as tiles on the other; or every view linked to it (its panel),
  * which the viewer can arrange (layout, order by dragging a tile's header, the
  * main tile's width, hiding a tile).
  *
@@ -19,7 +19,7 @@
  * by the `data-insight-tile` attribute on its frame and an `insight-tile` event
  * (see utils/fullscreen.ts, which sizes the view to the tile).
  */
-import { arrange, clampRatio, hitTest, PANEL_LAYOUTS, shrinkLayout, type PanelLayout, type Rect } from './layout'
+import { arrange, clampRatio, fitGrid, hitTest, PANEL_LAYOUTS, type PanelLayout, type Rect } from './layout'
 import { linkedViews } from './links'
 
 /** What a view tells the page about itself (core/panel.py sends it). */
@@ -54,8 +54,12 @@ interface Arrangement {
   ratio: number
   /** Share of the width the view takes beside the page. */
   sideRatio: number
-  /** Which side of the screen the view takes beside the page. */
+  /** Which side of the screen the view takes beside the others. */
   viewSide: 'left' | 'right'
+  /** Order of the views beside the view, side by side (page order when empty). */
+  sideOrder: string[]
+  /** Views hidden from the side half. */
+  sideHidden: string[]
 }
 
 /**
@@ -155,8 +159,6 @@ export class FramePanel {
   private tiles: Tile[] = []
   /** Every view on the page, linked or not (the side-by-side mode shows them all). */
   private all: Tile[] = []
-  /** Where each view sits on the page, measured before it became a tile. */
-  private readonly pageRects = new Map<string, Rect>()
   /** The view shown alone in single mode. */
   private current: string
   private arrangement: Arrangement
@@ -222,13 +224,6 @@ export class FramePanel {
   /** The views of the panel: the start view and every view linked to it. */
   private discover(): boolean {
     const views = pageViews(this.host)
-    // The page's layout, kept to draw it smaller beside the view
-    for (const { info, frame } of views) {
-      if (this.pageRects.has(info.key) || frame.hasAttribute(TILE_ATTRIBUTE)) continue
-      const r = frame.getBoundingClientRect()
-      if (r.width > 0 && r.height > 0)
-        this.pageRects.set(info.key, { x: r.left, y: r.top, width: r.width, height: r.height })
-    }
     const linked = linkedViews(
       views.map((t) => ({
         ...t,
@@ -271,6 +266,8 @@ export class FramePanel {
       ratio: clampRatio(saved.ratio ?? defaults.ratio),
       sideRatio: clampRatio(saved.sideRatio ?? defaults.sideRatio),
       viewSide: saved.viewSide === 'right' ? 'right' : 'left',
+      sideOrder: Array.isArray(saved.sideOrder) ? saved.sideOrder : [],
+      sideHidden: Array.isArray(saved.sideHidden) ? saved.sideHidden : [],
     }
     if (this.arrangement.mode === 'panel' && this.tiles.length <= 1) this.arrangement.mode = 'single'
   }
@@ -308,6 +305,16 @@ export class FramePanel {
   }
 
   private swap(from: string, to: string): void {
+    if (this.mode === 'side') {
+      if (from === this.current) return this.makeMain(to)
+      if (to === this.current) return this.makeMain(from)
+      const order = this.sideOrderAll()
+      const a = order.indexOf(from)
+      const b = order.indexOf(to)
+      if (a < 0 || b < 0) return
+      ;[order[a], order[b]] = [order[b], order[a]]
+      return this.update({ sideOrder: order })
+    }
     const order = [...this.arrangement.order]
     const a = order.indexOf(from)
     const b = order.indexOf(to)
@@ -323,11 +330,13 @@ export class FramePanel {
   }
 
   private hide(key: string): void {
+    if (this.mode === 'side') return this.update({ sideHidden: [...this.arrangement.sideHidden, key] })
     if (this.visibleKeys().length <= 1) return
     this.update({ hidden: [...this.arrangement.hidden, key] })
   }
 
   private unhide(key: string): void {
+    if (this.mode === 'side') return this.update({ sideHidden: this.arrangement.sideHidden.filter((k) => k !== key) })
     this.update({ hidden: this.arrangement.hidden.filter((k) => k !== key) })
   }
 
@@ -344,6 +353,8 @@ export class FramePanel {
       ratio: 0.62,
       sideRatio: 0.5,
       viewSide: 'left',
+      sideOrder: [],
+      sideHidden: [],
     }
   }
 
@@ -453,17 +464,12 @@ export class FramePanel {
     let keys = panel ? this.visibleKeys() : [this.current]
     let rects: Rect[]
     if (side) {
-      // Beside the view, the page's other views in their page layout, smaller
+      // Beside the view, the page's other views as tiles, in as many columns
+      // as their half has room for
       const [view, rest] = this.sideRects(area)
-      const others = this.all.map((t) => t.info.key).filter((k) => k !== this.current && this.pageRects.has(k))
+      const others = this.sideKeys()
       keys = [this.current, ...others]
-      rects = [
-        view,
-        ...shrinkLayout(
-          others.map((k) => this.pageRects.get(k) as Rect),
-          rest,
-        ),
-      ]
+      rects = [view, ...fitGrid(others.length, rest, { gap: GAP })]
     } else {
       rects = arrange(keys.length, this.arrangement.layout, area, {
         gap: GAP,
@@ -475,8 +481,6 @@ export class FramePanel {
     // Frames: mark the tiles, place them with a style sheet (Streamlit sets a
     // frame's height on the element as the view grows; the sheet's !important wins)
     const rules: string[] = [this.baseCss()]
-    // Beside the view, the page itself, without the view (its frame is laid
-    // over the screen, so its place on the page closes)
     this.all.forEach((tile) => {
       const index = this.shown.findIndex((s) => s.tile === tile)
       if (index < 0) {
@@ -487,14 +491,14 @@ export class FramePanel {
         return
       }
       const { rect } = this.shown[index]
-      const top = panel ? rect.y + HEADER_HEIGHT : rect.y
-      const frameHeight = panel ? rect.height - HEADER_HEIGHT : rect.height
+      const top = panel || side ? rect.y + HEADER_HEIGHT : rect.y
+      const frameHeight = panel || side ? rect.height - HEADER_HEIGHT : rect.height
       rules.push(
         `iframe[${TILE_ATTRIBUTE}="${index}"]{visibility:visible!important;position:fixed!important;` +
           `left:${rect.x}px!important;top:${top}px!important;width:${rect.width}px!important;` +
           `height:${frameHeight}px!important;max-width:none!important;min-width:0!important;margin:0!important;` +
           `z-index:2147483000!important;border:0!important;background:${this.theme.backgroundColor}!important;` +
-          `${panel ? `border-radius:0 0 6px 6px;outline:1px solid ${this.border()};` : side && index > 0 ? `border-radius:4px;outline:1px solid ${this.border()};` : ''}}`,
+          `${panel || side ? `border-radius:0 0 6px 6px;outline:1px solid ${this.border()};` : ''}}`,
       )
     })
     if (!this.style) {
@@ -515,7 +519,30 @@ export class FramePanel {
     this.drawUi(panel, side)
   }
 
-  /** The view's and the page's rectangles in the side-by-side mode. */
+  /** Every view of the page in the side half's order (the saved one, then page order). */
+  private sideOrderAll(): string[] {
+    const keys = this.all.map((t) => t.info.key)
+    const order = this.arrangement.sideOrder.filter((k) => keys.includes(k))
+    keys.forEach((k) => order.includes(k) || order.push(k))
+    return order
+  }
+
+  /** The views shown beside the view, side by side. */
+  private sideKeys(): string[] {
+    return this.sideOrderAll().filter((k) => k !== this.current && !this.arrangement.sideHidden.includes(k))
+  }
+
+  /** Side by side: `key` becomes the large view, the large view takes its place. */
+  private makeMain(key: string): void {
+    const order = this.sideOrderAll()
+    const a = order.indexOf(key)
+    const b = order.indexOf(this.current)
+    if (a >= 0 && b >= 0) [order[a], order[b]] = [order[b], order[a]]
+    this.current = key
+    this.update({ sideOrder: order, sideHidden: this.arrangement.sideHidden.filter((k) => k !== key) })
+  }
+
+  /** The view's and the others' rectangles in the side-by-side mode. */
   private sideRects(area: Rect): [Rect, Rect] {
     const viewWidth = Math.round((area.width - GAP) * this.arrangement.sideRatio)
     const pageWidth = area.width - GAP - viewWidth
@@ -610,7 +637,8 @@ html.insight-panel-dragging iframe[${TILE_ATTRIBUTE}] { pointer-events: none !im
           { testId: 'panel-swap-sides' },
         ),
       )
-      bar.appendChild(this.el('span', 'ip-hint', 'Drag the divider to resize'))
+      this.hiddenChips(bar, this.arrangement.sideHidden)
+      bar.appendChild(this.el('span', 'ip-hint', 'Drag a title to swap views, the divider to resize'))
     }
     if (panel) {
       const layouts = this.el('span', 'ip-group')
@@ -623,13 +651,7 @@ html.insight-panel-dragging iframe[${TILE_ATTRIBUTE}] { pointer-events: none !im
         )
       }
       bar.appendChild(layouts)
-      for (const key of this.arrangement.hidden) {
-        const tile = this.tile(key)
-        if (!tile) continue
-        const chip = this.button(`+ ${tile.info.title}`, `Show ${tile.info.title} again`, () => this.unhide(key))
-        chip.classList.add('ip-chip')
-        bar.appendChild(chip)
-      }
+      this.hiddenChips(bar, this.arrangement.hidden)
       bar.appendChild(this.el('span', 'ip-hint', 'Drag a title to swap views'))
     }
     bar.appendChild(this.el('span', 'ip-spacer'))
@@ -651,7 +673,7 @@ html.insight-panel-dragging iframe[${TILE_ATTRIBUTE}] { pointer-events: none !im
       ui.appendChild(this.gutter(leftRect, 'side'))
     }
 
-    if (!panel) return
+    if (!panel && !side) return
 
     // A header over each tile: drag to swap, make main, show alone, hide
     this.shown.forEach(({ tile, rect }, index) => {
@@ -664,19 +686,31 @@ html.insight-panel-dragging iframe[${TILE_ATTRIBUTE}] { pointer-events: none !im
       })
       header.title = 'Drag onto another view to swap them'
       header.append(this.el('span', 'ip-grip', '⋮⋮'), this.el('span', 'ip-name', tile.info.title))
-      if (this.arrangement.layout === 'focus' && index > 0) {
-        header.appendChild(this.button('⤢ Main', 'Make this the large view', () => this.toFront(tile.info.key)))
+      if (side ? index > 0 : this.arrangement.layout === 'focus' && index > 0) {
+        const main = side ? () => this.makeMain(tile.info.key) : () => this.toFront(tile.info.key)
+        header.appendChild(this.button('⤢ Main', 'Make this the large view', main))
       }
       header.appendChild(this.button('⛶ Alone', 'Show this view alone', () => this.setMode('single', tile.info.key)))
-      if (this.shown.length > 1)
-        header.appendChild(this.button('✕', 'Hide this view from the panel', () => this.hide(tile.info.key)))
+      if (side ? index > 0 : this.shown.length > 1)
+        header.appendChild(this.button('✕', 'Hide this view', () => this.hide(tile.info.key)))
       header.addEventListener('pointerdown', (event) => this.startDrag(event, header, tile))
       ui.appendChild(header)
     })
 
     // The focus layout's divider sets the main view's width
-    if (this.arrangement.layout === 'focus' && this.shown.length > 1) {
+    if (panel && this.arrangement.layout === 'focus' && this.shown.length > 1) {
       ui.appendChild(this.gutter(this.shown[0].rect, 'focus'))
+    }
+  }
+
+  /** A chip in the bar for each hidden view, showing it again. */
+  private hiddenChips(bar: HTMLElement, hidden: string[]): void {
+    for (const key of hidden) {
+      const tile = this.tile(key)
+      if (!tile) continue
+      const chip = this.button(`+ ${tile.info.title}`, `Show ${tile.info.title} again`, () => this.unhide(key))
+      chip.classList.add('ip-chip')
+      bar.appendChild(chip)
     }
   }
 
