@@ -48,7 +48,7 @@
 import { defineComponent, type PropType } from 'vue'
 // The cartesian bundle: scatter, bar and box traces
 import Plotly from '@/plotly/cartesian'
-import { Streamlit, type Theme } from 'streamlit-component-lib'
+import type { Theme } from '@/host'
 import { useStreamlitDataStore } from '@/stores/streamlit-data'
 import { useSelectionStore } from '@/stores/selection'
 import type { SeriesPlotComponentArgs } from '@/types/component'
@@ -636,7 +636,7 @@ export default defineComponent({
       this.hover.bindPoints(element, this.$refs.hoverRoot as HTMLElement | null, (point) => this.hoverLines(point))
       this.zoom.bindNative(element as unknown as Plotly.PlotlyHTMLElement, (z) => { this.nativeZoom = z })
       this.measure.bindLabelClicks(element)
-      this.$nextTick(() => Streamlit.setFrameHeight())
+      this.$nextTick(() => this.$viewHost.setHeight())
     },
     pickView(value: string): void {
       this.pickedView = value

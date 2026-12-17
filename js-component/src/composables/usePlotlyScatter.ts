@@ -12,7 +12,7 @@
 import { ref, computed, type Ref, type ComputedRef } from 'vue'
 import type Plotly from 'plotly.js-dist-min'
 import { plotly } from '@/plotly/current'
-import { Streamlit, type Theme } from 'streamlit-component-lib'
+import { useHost, type Theme } from '@/host'
 import { useStreamlitDataStore } from '@/stores/streamlit-data'
 import { useSelectionStore } from '@/stores/selection'
 import { imageFormatOf } from '@/utils/imageExport'
@@ -71,6 +71,7 @@ export interface PlotlyScatterReturn {
 }
 
 export function usePlotlyScatter(options: PlotlyScatterOptions): PlotlyScatterReturn {
+  const host = useHost()
   const {
     id, interactivity, getData, title, svgFilename, imageFormat, scrollZoom, narrowThreshold = 600, onSelect, onPointClick,
   } = options
@@ -203,7 +204,7 @@ export function usePlotlyScatter(options: PlotlyScatterOptions): PlotlyScatterRe
   }
 
   function updateFrameHeight(): void {
-    Streamlit.setFrameHeight()
+    host.setHeight()
   }
 
   return {

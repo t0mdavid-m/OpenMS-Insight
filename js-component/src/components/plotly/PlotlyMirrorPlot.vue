@@ -1,5 +1,13 @@
 <template>
-  <div ref="root" class="mirror-plot" :style="cssCustomProperties">
+  <div
+    ref="root"
+    class="mirror-plot"
+    :style="cssCustomProperties"
+    :tabindex="hasInteractivity ? 0 : undefined"
+    @keydown="onKeydown"
+    @mousemove="keyTip = undefined"
+    @mousedown.capture="focusForKeys"
+  >
     <MeasureHint v-if="args.measure" :measure="measure" />
     <MeasureHint v-if="args.peakLabels" :measure="labels" />
     <PeakLabelEditor v-if="args.peakLabels" :labels="labels" :position="labelEditorPosition" />
@@ -16,7 +24,7 @@
 <script lang="ts">
 import { defineComponent, type PropType } from 'vue'
 import Plotly from '@/plotly/gl2d'
-import { Streamlit, type Theme } from 'streamlit-component-lib'
+import type { Theme } from '@/host'
 import { useStreamlitDataStore } from '@/stores/streamlit-data'
 import { useSelectionStore } from '@/stores/selection'
 import type { MirrorPlotComponentArgs } from '@/types/component'
@@ -25,11 +33,12 @@ import { useMeasure, type MeasureOverlay, type MeasureSpec } from '@/composables
 import { usePinZoom } from '@/composables/usePinZoom'
 import { useZoomState } from '@/composables/useZoomState'
 import { useXNavigation } from '@/composables/useXNavigation'
+import { canvasTextWidth, mirrorBelow, useTopPeakLabels } from '@/composables/useTopPeakLabels'
 import MeasureHint from './MeasureHint.vue'
 import { plotPointPosition, usePeakLabels } from '@/composables/usePeakLabels'
 import PeakLabelEditor from './PeakLabelEditor.vue'
 import PeakHoverTip from './PeakHoverTip.vue'
-import { usePeakHover } from '@/composables/usePeakHover'
+import { stepIndex, usePeakHover, xOrder } from '@/composables/usePeakHover'
 import { imageFormatOf } from '@/utils/imageExport'
 import { downloadTool } from '@/utils/plotlyDownload'
 import { ICONS, TOOLBAR_HEIGHT, type PlotTool, boldTitle } from '@/utils/plotTools'
@@ -43,6 +52,7 @@ import {
   type WindowOverlay,
 } from '@/utils/mzWindow'
 import { copyText, fillUsi, usiTool } from '@/utils/usi'
+import { markerOverlay, markerTools, matchMarkers, sortedByX, type MarkerMatch, type MarkerOverlay } from '@/utils/xMarkers'
 import PlotToolbar from './PlotToolbar.vue'
 
 // Default styling configuration (matches PlotlyLineplot for visual consistency)
@@ -51,6 +61,8 @@ const DEFAULT_STYLING = {
   selectedColor: '#F3A712',
   unhighlightedColor: 'lightblue',
 }
+
+type Side = 'top' | 'bottom'
 
 interface SideData {
   x: number[]
@@ -101,13 +113,19 @@ export default defineComponent({
     const zoom = useZoomState(() => props.args.zoomIdentifier)
     const navigation = useXNavigation()
     const hover = usePeakHover()
-    return { streamlitDataStore, selectionStore, measure, labels, pinZoom, zoom, zoomStamp: zoom.stamp, hover, navigation }
+    const topPeaks = useTopPeakLabels(
+      () => props.args.topPeakLabels ?? 0,
+      () => !!props.args.showTopPeakLabels,
+    )
+    return { streamlitDataStore, selectionStore, measure, labels, pinZoom, zoom, zoomStamp: zoom.stamp, hover, navigation, topPeaks }
   },
   data() {
     return {
       isInitialized: false as boolean,
       // The Window button hides the shaded window (window_identifier) and shows it again
       windowShown: true as boolean,
+      // The Markers button hides the x markers (x_markers) and shows them again
+      markersShown: true as boolean,
       /** Outcome of the last USI copy, shown on its button for a moment (null: none). */
       usiCopied: null as boolean | null,
       usiTimer: 0,
@@ -118,9 +136,25 @@ export default defineComponent({
       shownKey: '' as string,
       textMeasureCanvas: null as HTMLCanvasElement | null,
       labelEditorPosition: null as { left: number; top: number } | null,
+      /** The spectrum of the last peak picked here; the other holds the same value too. */
+      selectedSide: 'top' as Side,
+      /** The peak the arrow keys picked, whose read-out shows until the mouse moves. */
+      keyTip: undefined as { side: Side; index: number } | undefined,
     }
   },
   computed: {
+    hasInteractivity(): boolean {
+      return Object.keys(this.args.interactivity ?? {}).length > 0
+    },
+
+    /** Peak indices of each spectrum in x order, for the arrow keys. */
+    topOrder(): Uint32Array {
+      return xOrder(this.topData?.x ?? [])
+    },
+    bottomOrder(): Uint32Array {
+      return xOrder(this.bottomData?.x ?? [])
+    },
+
     /** Height of the plot below its toolbar; the frame keeps args.height. */
     plotHeight(): number {
       return (this.args.height || 400) - TOOLBAR_HEIGHT
@@ -165,9 +199,13 @@ export default defineComponent({
       return [
         ...this.measure.tools('click two peaks of the same spectrum (Esc cancels)'),
         ...this.labels.tools(),
+        ...this.topPeaks.tools(),
         ...this.pinZoom.tools(),
         ...this.relativeTools,
         ...this.windowTools,
+        ...markerTools(this.args.xMarkers, this.markersShown, () => {
+          this.markersShown = !this.markersShown
+        }),
         ...this.usiTools,
         downloadTool({
           plotId: this.id,
@@ -336,6 +374,10 @@ export default defineComponent({
     },
   },
   watch: {
+    // Top peak labels switched on or off
+    'topPeaks.on'() {
+      this.render()
+    },
     // A zoom set from Python (a saved view opened)
     zoomStamp() {
       const incoming = this.zoom.incoming()
@@ -380,6 +422,10 @@ export default defineComponent({
     },
     // Window button: the shaded window hidden or shown again
     windowShown() {
+      this.recolor()
+    },
+    // Markers button: x markers hidden or shown again
+    markersShown() {
       this.recolor()
     },
     'selectionStore.$state': {
@@ -576,6 +622,72 @@ export default defineComponent({
       return annotations
     },
 
+    /**
+     * x values of the most intense peaks in view on each side (toolbar
+     * button), the lower side's below its sticks. Peaks with an annotation or
+     * one of your labels keep only that.
+     */
+    /**
+     * Guides and labels of the x markers in view, across both spectra. With
+     * x_marker_tolerance a marker takes the tallest peak of the top spectrum
+     * within it, and its label sits above that peak.
+     */
+    /** The x markers with their colour and matched peak of the top spectrum. */
+    markerMatches(): MarkerMatch[] {
+      const markers = this.args.xMarkers
+      if (!this.markersShown || !markers || markers.length === 0) return []
+      const x = this.topData?.x ?? []
+      const tolerance = this.args.xMarkerTolerance
+      return matchMarkers(markers, x, this.topData?.y ?? [], tolerance ? sortedByX(x) : [], tolerance)
+    },
+    markerLayer(): MarkerOverlay {
+      const matches = this.markerMatches()
+      if (matches.length === 0) return { shapes: [], annotations: [] }
+      const x = this.topData?.x ?? []
+      const y = this.topData?.y ?? []
+      const tolerance = this.args.xMarkerTolerance
+      const element = document.getElementById(this.id) as unknown as { _fullLayout?: { _size?: { w: number; h: number } } } | null
+      const size = element?._fullLayout?._size
+      return markerOverlay({
+        matches,
+        matching: !!tolerance,
+        x,
+        y,
+        xRange: this.xRange,
+        yRange: [-this.yRangeMax, this.yRangeMax],
+        widthPx: size?.w ?? this.actualPlotWidth - 80,
+        heightPx: size?.h ?? this.plotHeight - (this.args.title ? 50 : 20) - 50,
+        textWidth: (text, fontSize) => canvasTextWidth(text, fontSize),
+      })
+    },
+    topPeakAnnotations(): Partial<Plotly.Annotations>[] {
+      if (!this.topPeaks.on) return []
+      const element = document.getElementById(this.id) as unknown as { _fullLayout?: { _size?: { w: number; h: number } } } | null
+      const size = element?._fullLayout?._size
+      const widthPx = size?.w ?? this.actualPlotWidth - 80
+      const heightPx = (size?.h ?? this.plotHeight - (this.args.title ? 50 : 20) - 50) / 2
+      const own = new Set(this.args.peakLabels ? this.labels.labels.map((label) => label.x) : [])
+      const color = this.theme?.textColor || '#262730'
+      // Top-spectrum peaks of an x marker keep the marker's label
+      const markerPeaks = new Set(this.markerMatches().map((m) => m.index))
+      const side = (data: SideData | undefined, below: boolean): Partial<Plotly.Annotations>[] => {
+        if (!data) return []
+        const placed = this.topPeaks.annotations({
+          x: data.x,
+          y: data.y,
+          xRange: this.xRange,
+          yRange: [0, this.yRangeMax],
+          widthPx,
+          heightPx,
+          textWidth: (text, fontSize) => canvasTextWidth(text, fontSize),
+          skip: (i) => !!data.annotations?.[i] || own.has(data.x[i]) || (!below && markerPeaks.has(i)),
+          color,
+        })
+        return below ? mirrorBelow(placed) : placed
+      }
+      return [...side(this.topData, false), ...side(this.bottomData, true)]
+    },
+
     measureTextWidth(text: string): number {
       if (!this.textMeasureCanvas) {
         this.textMeasureCanvas = document.createElement('canvas')
@@ -614,7 +726,14 @@ export default defineComponent({
         ...this.buildAnnotationShapes(this.annotationBoxDataBottom, 'bottom'),
       ]
       const measureOverlay = this.buildMeasureOverlay()
-      const shapes = [...this.windowLayer.shapes, ...stickShapes, ...labelShapes, ...measureOverlay.shapes]
+      const markers = this.markerLayer()
+      const shapes = [
+        ...this.windowLayer.shapes,
+        ...markers.shapes,
+        ...stickShapes,
+        ...labelShapes,
+        ...measureOverlay.shapes,
+      ]
 
       // Marker traces give us click events (the shapes alone don't)
       const traces: Partial<Plotly.PlotData>[] = [
@@ -686,7 +805,9 @@ export default defineComponent({
         ...this.buildPeakAnnotations(this.annotationBoxDataBottom, 'bottom'),
         ...measureOverlay.annotations,
         ...this.buildLabelOverlay(),
+        ...this.topPeakAnnotations(),
         ...this.windowLayer.annotations,
+        ...markers.annotations,
       ]
 
       const layout: Partial<Plotly.Layout> = {
@@ -755,9 +876,10 @@ export default defineComponent({
         }
       })
       this.isInitialized = true
+      this.showKeyTip()
       // The frame follows the plot's height. Without this a mirror plot first
       // drawn in a zero-height frame (e.g. below the fold) stayed invisible.
-      this.$nextTick(() => Streamlit.setFrameHeight())
+      this.$nextTick(() => this.$viewHost.setHeight())
 
       // Wire click handler for interactivity
       const plotEl = element as Plotly.PlotlyHTMLElement
@@ -866,6 +988,8 @@ export default defineComponent({
     selectPeak(data: SideData, index: number): void {
       const interactivity = this.args.interactivity
       if (!interactivity) return
+      this.selectedSide = data === this.bottomData ? 'bottom' : 'top'
+
       for (const [identifier, column] of Object.entries(interactivity)) {
         const values = data.interactivityValues?.[column]
         if (values && index < values.length) {
@@ -1017,7 +1141,14 @@ export default defineComponent({
         ...this.buildAnnotationShapes(this.annotationBoxDataBottom, 'bottom'),
       ]
       const measureOverlay = this.buildMeasureOverlay()
-      const shapes = [...this.windowLayer.shapes, ...stickShapes, ...labelShapes, ...measureOverlay.shapes]
+      const markers = this.markerLayer()
+      const shapes = [
+        ...this.windowLayer.shapes,
+        ...markers.shapes,
+        ...stickShapes,
+        ...labelShapes,
+        ...measureOverlay.shapes,
+      ]
 
       const titleAnnotations: Partial<Plotly.Annotations>[] = [
         ...(this.args.titleTop
@@ -1055,10 +1186,80 @@ export default defineComponent({
         ...this.buildPeakAnnotations(this.annotationBoxDataBottom, 'bottom'),
         ...measureOverlay.annotations,
         ...this.buildLabelOverlay(),
+        ...this.topPeakAnnotations(),
         ...this.windowLayer.annotations,
+        ...markers.annotations,
       ]
 
-      void Plotly.relayout(this.id, { shapes, annotations })
+      void Plotly.relayout(this.id, { shapes, annotations }).then(() => this.showKeyTip())
+    },
+
+    /** The selected peak: side and index, looked up on the side picked last first. */
+    selectedPeak(): { side: Side; index: number } | undefined {
+      const column = this.firstInteractivityColumn()
+      const value = column ? this.currentSelectionValue() : undefined
+      if (!column || value === undefined || value === null) return undefined
+      const sides: Side[] = this.selectedSide === 'bottom' ? ['bottom', 'top'] : ['top', 'bottom']
+      for (const side of sides) {
+        const values = (side === 'top' ? this.topData : this.bottomData)?.interactivityValues?.[column]
+        const index = values ? values.indexOf(value) : -1
+        if (index >= 0) return { side, index }
+      }
+      return undefined
+    },
+
+    /**
+     * Arrow keys step the selected peak to the next peak of its spectrum
+     * along x; with Shift, to the next labelled peak (an annotation or one
+     * of your labels). The x range pans to keep the peak in view, and the
+     * peak's read-out is shown until the mouse moves.
+     */
+    onKeydown(event: KeyboardEvent): void {
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+      if (event.ctrlKey || event.metaKey || event.altKey) return
+      if (!this.hasInteractivity || this.labels.draft) return
+      const current = this.selectedPeak()
+      if (!current) return
+      const data = current.side === 'top' ? this.topData : this.bottomData
+      if (!data) return
+      event.preventDefault()
+      const own = new Set(this.labels.labels.filter((l) => l.group === current.side).map((l) => l.x))
+      const labelled = (i: number) => Boolean(data.annotations?.[i]) || own.has(data.x[i])
+      const order = current.side === 'top' ? this.topOrder : this.bottomOrder
+      const step = event.key === 'ArrowRight' ? 1 : -1
+      const next = stepIndex(data.x, order, current.index, step, event.shiftKey ? labelled : undefined)
+      if (next === undefined) return
+      this.keyTip = { side: current.side, index: next }
+      this.panToPeak(data.x[next])
+      this.selectPeak(data, next)
+    },
+
+    /** The read-out of the peak the arrow keys picked, while it is still the selected one. */
+    showKeyTip(): void {
+      const tip = this.keyTip
+      if (!tip) return
+      const current = this.selectedPeak()
+      if (current?.side !== tip.side || current.index !== tip.index) return
+      this.hover.showIndex(tip.index, { y: tip.side === 'bottom' ? -1 : 1 })
+    },
+
+    /** Plotly cancels the mousedown, so the plot takes the focus itself. */
+    focusForKeys(): void {
+      if (!this.hasInteractivity) return
+      ;(this.$refs.root as HTMLElement | undefined)?.focus({ preventScroll: true })
+    },
+
+    /** Move the x range, keeping its width, so that `peakX` is inside it. */
+    panToPeak(peakX: number): void {
+      const element = document.getElementById(this.id) as { _fullLayout?: { xaxis?: { range?: unknown[] } } } | null
+      const range = element?._fullLayout?.xaxis?.range
+      if (!range) return
+      const lo = Math.min(Number(range[0]), Number(range[1]))
+      const hi = Math.max(Number(range[0]), Number(range[1]))
+      const margin = (hi - lo) * 0.05
+      if (peakX >= lo + margin && peakX <= hi - margin) return
+      const half = (hi - lo) / 2
+      this.onRelayout({ 'xaxis.range[0]': peakX - half, 'xaxis.range[1]': peakX + half })
     },
 
     /** Your peak labels, as annotations (see usePeakLabels). */
@@ -1099,6 +1300,14 @@ export default defineComponent({
 <style scoped>
 .mirror-plot {
   position: relative;
+}
+
+.mirror-plot:focus {
+  outline: none;
+}
+.mirror-plot:focus-visible {
+  outline: 2px solid var(--highlight-color, #e4572e);
+  outline-offset: 2px;
 }
 
 .plot-container {

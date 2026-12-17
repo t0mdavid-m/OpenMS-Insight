@@ -81,7 +81,7 @@
 import { defineComponent, type PropType } from 'vue'
 import { useStreamlitDataStore } from '@/stores/streamlit-data'
 import type { SequenceObject } from '@/types/sequence-data'
-import type { Theme } from 'streamlit-component-lib'
+import type { Theme } from '@/host'
 
 export default defineComponent({
   name: 'AminoAcidCell',
