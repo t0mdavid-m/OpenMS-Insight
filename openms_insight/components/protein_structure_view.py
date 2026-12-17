@@ -197,10 +197,14 @@ class ProteinStructureView(ProteinSequenceView):
                     "a structure with status 'ok' needs format 'pdb' or 'cif'"
                 )
             progress = structure.get("progress")
-            if status == "loading" and progress is not None and not (
-                isinstance(progress, (int, float)) and 0 <= progress <= 1
+            if (
+                status == "loading"
+                and progress is not None
+                and not (isinstance(progress, (int, float)) and 0 <= progress <= 1)
             ):
-                raise ValueError("a loading structure's progress must be between 0 and 1")
+                raise ValueError(
+                    "a loading structure's progress must be between 0 and 1"
+                )
             sources = structure.get("sources")
             if sources is not None and not all(
                 isinstance(s, dict) and s.get("id") and s.get("label") for s in sources
