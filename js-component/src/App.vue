@@ -35,7 +35,7 @@ import { HELP_KEY, createHelpState } from './composables/useHelp'
 import { useTheme } from 'vuetify'
 import { stateValues, useStreamlitDataStore } from './stores/streamlit-data'
 import { useSelectionStore } from '@/stores/selection'
-import { getHost, type RenderUpdate } from '@/host'
+import { useHost, type RenderUpdate } from '@/host'
 import type { ComponentArgs, ComponentLayout } from './types/component'
 import { applyAppTheme } from './utils/appTheme'
 import { fullscreen, resizePlots, screenHeight } from './utils/fullscreen'
@@ -82,6 +82,7 @@ export default defineComponent({
   setup() {
     const streamlitDataStore = useStreamlitDataStore()
     const selectionStore = useSelectionStore()
+    const host = useHost()
 
     // A toolbar or table title that draws the help icon in its own row claims
     // it; the icon floats in the corner only while no view has claimed it
@@ -214,7 +215,7 @@ export default defineComponent({
       }
       // The view's last height, so Python reserves it when the view is drawn again
       if (reportedFrameHeight > 0) plainState._frameHeight = reportedFrameHeight
-      getHost().sendState(plainState)
+      host.sendState(plainState)
       console.log('[App] sendState CALLED')
     }
 
@@ -280,7 +281,7 @@ export default defineComponent({
       () => streamlitDataStore.allDataForDrawing?.height,
       (newHeight) => {
         if (newHeight && typeof newHeight === 'number') {
-          getHost().setHeight(newHeight)
+          host.setHeight(newHeight)
         }
       },
       { immediate: true }
@@ -382,10 +383,10 @@ export default defineComponent({
     },
   },
   created() {
-    getHost().ready()
+    this.$viewHost.ready()
     // No height of its own here: the frame starts at the height Python gave the
     // view and keeps it until the view has its data (see mounted)
-    this.stopRenders = getHost().onRender(this.updateStreamlitData)
+    this.stopRenders = this.$viewHost.onRender(this.updateStreamlitData)
   },
   mounted() {
     // Use ResizeObserver to update frame height only when size actually changes
@@ -414,7 +415,7 @@ export default defineComponent({
       this.resizeObserver.disconnect()
     }
   },
-  // Removed: updated() hook that called getHost().setHeight()
+  // Removed: updated() hook that called this.$viewHost.setHeight()
   // This was redundant - height is now set explicitly by components
   // and via the watch on allDataForDrawing.height
   methods: {
@@ -430,14 +431,18 @@ export default defineComponent({
       const height = this.viewHeight()
       if (height <= 0) return
       reportedFrameHeight = height
-      getHost().setHeight(height)
+      this.$viewHost.setHeight(height)
     },
-    /** Bottom of the view in the document, its last element's margin included. */
+    /**
+     * Bottom of the view below the top of the element it is mounted on (in a
+     * frame: of the document), its last element's margin included.
+     */
     viewHeight(): number {
       const root = this.$el as HTMLElement
       const last = root.lastElementChild as HTMLElement | null
       const margin = last ? parseFloat(getComputedStyle(last).marginBottom) || 0 : 0
-      return Math.ceil(root.getBoundingClientRect().bottom + window.scrollY + margin)
+      const top = root.parentElement?.getBoundingClientRect().top ?? -window.scrollY
+      return Math.ceil(root.getBoundingClientRect().bottom - top + margin)
     },
     async updateStreamlitData(detail: RenderUpdate): Promise<void> {
       // The app's fonts and primary colour, so the frame matches the page around it

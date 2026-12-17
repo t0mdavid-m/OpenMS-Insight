@@ -4,11 +4,14 @@
     python examples/server_app.py
     # open http://127.0.0.1:8000
 
-Click a scan in the table: the spectrum below shows its peaks.
+Click a scan in the table: the spectrum below shows its peaks. With the views
+built as a library (npm run build-lib in js-component), the same views are also
+at http://127.0.0.1:8000/elements as <openms-insight-view> custom elements.
 """
 
 import sys
 import tempfile
+from pathlib import Path
 
 import polars as pl
 
@@ -53,4 +56,7 @@ def build(cache_path: str) -> InsightServer:
 
 if __name__ == "__main__":
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8000
-    build(tempfile.mkdtemp(prefix="openms_insight_example_")).run(port=port)
+    lib = Path(__file__).resolve().parent.parent / "js-component" / "lib"
+    build(tempfile.mkdtemp(prefix="openms_insight_example_")).run(
+        port=port, lib_dir=lib if lib.exists() else None
+    )

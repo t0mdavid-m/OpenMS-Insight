@@ -192,7 +192,7 @@ import { defineComponent } from 'vue'
 import FullscreenButton from '@/components/FullscreenButton.vue'
 import { useStreamlitDataStore } from '@/stores/streamlit-data'
 import { useSelectionStore } from '@/stores/selection'
-import { getHost, type Theme } from '@/host'
+import type { Theme } from '@/host'
 import type { SequenceData, SequenceObject, FragmentTableRow, ExternalAnnotation } from '@/types/sequence-data'
 import AminoAcidCell from './AminoAcidCell.vue'
 import ImageScreenshot from '@/components/protein/ImageScreenshot.vue'
@@ -374,7 +374,7 @@ export default defineComponent({
   },
   watch: {
     'args.height'() {
-      this.$nextTick(() => getHost().setHeight())
+      this.$nextTick(() => this.$viewHost.setHeight())
     },
     sequenceData: {
       handler(newData, oldData) {
@@ -448,7 +448,7 @@ export default defineComponent({
   },
   mounted() {
     // The view has a fixed height; the frame does not follow it by itself
-    this.$nextTick(() => getHost().setHeight())
+    this.$nextTick(() => this.$viewHost.setHeight())
   },
   methods: {
     initializeSequenceObjects(): void {

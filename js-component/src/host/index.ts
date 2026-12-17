@@ -3,10 +3,12 @@
  *
  * Views ask the host for what used to come from streamlit-component-lib (the
  * frame height, the theme type) so that only the host implementation knows
- * which framework it runs in. The Streamlit bundle installs the Streamlit host
- * in main.ts; a WebSocket page or a Tauri window installs its own.
+ * which framework it runs in. Each mounted view app has its own host
+ * (mountView): components reach it as `this.$viewHost`, composables with
+ * `useHost()`, stores as `this.$viewHost`.
  */
 
+import { inject, type InjectionKey } from 'vue'
 import type { Table } from 'apache-arrow'
 import type { Theme } from '@openms-insight/contracts'
 
@@ -41,13 +43,23 @@ export interface ViewHost {
   isTable(value: unknown): value is HostTable
 }
 
-let current: ViewHost | null = null
+export const HOST_KEY: InjectionKey<ViewHost> = Symbol('openms-insight-host')
 
-export function setHost(host: ViewHost): void {
-  current = host
+/** The host of the view app this composable runs in (call it in setup). */
+export function useHost(): ViewHost {
+  const host = inject(HOST_KEY, null)
+  if (host === null) throw new Error('No view host: mount views with mountView()')
+  return host
 }
 
-export function getHost(): ViewHost {
-  if (current === null) throw new Error('No view host installed (setHost)')
-  return current
+declare module 'vue' {
+  interface ComponentCustomProperties {
+    $viewHost: ViewHost
+  }
+}
+
+declare module 'pinia' {
+  interface PiniaCustomProperties {
+    $viewHost: ViewHost
+  }
 }

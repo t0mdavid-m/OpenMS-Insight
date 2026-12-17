@@ -222,8 +222,24 @@ class InsightServer:
         )
         return _PAGE.format(title=html.escape(self.title), frames=frames)
 
-    def app(self) -> Starlette:
-        """The ASGI app: the page, the views' bundle and their WebSocket."""
+    def _elements_page(self) -> str:
+        elements = "\n".join(
+            f'<openms-insight-view view="{view_id}" style="height:{view.height}px">'
+            "</openms-insight-view>"
+            for view_id, view in self._views.items()
+        )
+        return _ELEMENTS_PAGE.format(title=html.escape(self.title), elements=elements)
+
+    def app(self, lib_dir: str | Path | None = None) -> Starlette:
+        """The ASGI app: the page, the views' bundle and their WebSocket.
+
+        Args:
+            lib_dir: The views built as a library (``npm run build-lib`` in
+                js-component, its ``lib/`` folder). Given, the app also serves
+                it at ``/lib/`` and a page at ``/elements`` that shows the
+                views as ``<openms-insight-view>`` custom elements in one
+                document instead of iframes.
+        """
         try:
             from starlette.applications import Starlette
             from starlette.responses import HTMLResponse
@@ -237,21 +253,36 @@ class InsightServer:
         async def page(request: Any) -> HTMLResponse:
             return HTMLResponse(self._page())
 
-        return Starlette(
-            routes=[
-                Route("/", page),
-                WebSocketRoute("/ws", self._connect),
-                Mount("/view", StaticFiles(directory=DIST, html=True)),
-            ]
-        )
+        async def elements_page(request: Any) -> HTMLResponse:
+            return HTMLResponse(self._elements_page())
 
-    def run(self, host: str = "127.0.0.1", port: int = 8000) -> None:
-        """Serve until interrupted."""
+        routes = [
+            Route("/", page),
+            WebSocketRoute("/ws", self._connect),
+            Mount("/view", StaticFiles(directory=DIST, html=True)),
+        ]
+        if lib_dir is not None:
+            lib = Path(lib_dir)
+            if not (lib / "openms-insight-views.js").exists():
+                raise FileNotFoundError(f"No views library at {lib}: npm run build-lib")
+            routes += [
+                Route("/elements", elements_page),
+                Mount("/lib", StaticFiles(directory=lib)),
+            ]
+        return Starlette(routes=routes)
+
+    def run(
+        self,
+        host: str = "127.0.0.1",
+        port: int = 8000,
+        lib_dir: str | Path | None = None,
+    ) -> None:
+        """Serve until interrupted (``lib_dir``: see ``app``)."""
         try:
             import uvicorn
         except ImportError as err:
             raise _install_hint() from err
-        uvicorn.run(self.app(), host=host, port=port)
+        uvicorn.run(self.app(lib_dir), host=host, port=port)
 
 
 _PAGE = """<!DOCTYPE html>
@@ -281,6 +312,36 @@ _PAGE = """<!DOCTYPE html>
     const frame = document.querySelector(`iframe[data-view="${{CSS.escape(data.view)}}"]`)
     if (frame && data.height > 0) frame.style.height = `${{data.height}}px`
   }})
+</script>
+</body>
+</html>
+"""
+
+
+_ELEMENTS_PAGE = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{title}</title>
+<link rel="stylesheet" href="lib/openms-insight-views.css">
+<style>
+  body {{ margin: 0 auto; max-width: 1100px; padding: 16px; font-family: sans-serif; }}
+  openms-insight-view {{ margin-bottom: 16px; }}
+</style>
+</head>
+<body>
+<h1>{title}</h1>
+{elements}
+<script type="module">
+  // One session per page load, for every view on it, set before the views load
+  const session = crypto.randomUUID()
+  const server = new URL('ws', location.href)
+  server.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
+  for (const element of document.querySelectorAll('openms-insight-view')) {{
+    element.setAttribute('server', server.toString())
+    element.setAttribute('session', session)
+  }}
+  await import('./lib/openms-insight-views.js')
 </script>
 </body>
 </html>
