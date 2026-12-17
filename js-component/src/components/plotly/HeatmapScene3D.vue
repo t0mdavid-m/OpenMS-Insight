@@ -7,7 +7,7 @@
 
 <script lang="ts">
 import { defineComponent, type PropType } from 'vue'
-import type { Theme } from 'streamlit-component-lib'
+import type { Theme } from '@/host'
 import type { ColorStops } from '@/utils/colorscale'
 
 /** The 3D Plotly bundle, loaded once the first scene is drawn. Taken from the
