@@ -24,7 +24,7 @@
 <script lang="ts">
 import { defineComponent, type PropType } from 'vue'
 import Plotly from '@/plotly/gl2d'
-import { Streamlit, type Theme } from 'streamlit-component-lib'
+import { getHost, type Theme } from '@/host'
 import { useStreamlitDataStore } from '@/stores/streamlit-data'
 import { useSelectionStore } from '@/stores/selection'
 import type { MirrorPlotComponentArgs } from '@/types/component'
@@ -840,7 +840,7 @@ export default defineComponent({
       this.showKeyTip()
       // The frame follows the plot's height. Without this a mirror plot first
       // drawn in a zero-height frame (e.g. below the fold) stayed invisible.
-      this.$nextTick(() => Streamlit.setFrameHeight())
+      this.$nextTick(() => getHost().setHeight())
 
       // Wire click handler for interactivity
       const plotEl = element as Plotly.PlotlyHTMLElement
