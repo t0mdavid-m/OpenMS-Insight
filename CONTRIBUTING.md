@@ -654,12 +654,18 @@ Full screen has three view modes, chosen in the bar at the top:
   shows it by itself, **✕** hides it from the panel (its chip in the bar brings it
   back).
 
+**▣ Floating** in the bar (alone and side by side) lists the views linked to the
+large one; each one ticked floats over the screen as a window. Drag a window by its
+title to move it and by its corner to resize it, **Main** swaps it with the large
+view, **✕** closes it. A window clicked or moved comes to the front.
+
 Selections work in every mode as on the page. **Reset** restores the first
 arrangement. The mode and the arrangement are kept per panel for the browser
 session, so the next full screen opens in the last mode. Esc or **Exit full screen**
 returns to the page.
 
 Videos: [side by side](docs/media/fullscreen-panel/fullscreen-side-by-side.mp4),
+[floating windows](docs/media/fullscreen-panel/fullscreen-floating.mp4),
 [opening the panel](docs/media/fullscreen-panel/fullscreen-panel-open.mp4),
 [arranging it](docs/media/fullscreen-panel/fullscreen-panel-arrange.mp4).
 
@@ -690,7 +696,8 @@ its own if it follows these rules:
    reuses the first two and only replaces the adapter.
 6. **Check it.** Open the component in full screen, try side by side on both sides
    and with a narrow view, open its panel with at least one linked view, try every
-   layout, and click through a selection in each mode.
+   layout, float it over another view and resize the window, and click through a
+   selection in each mode.
 
 ### Quick Reference: Existing Components
 

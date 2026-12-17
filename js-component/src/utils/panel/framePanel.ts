@@ -60,6 +60,10 @@ interface Arrangement {
   sideOrder: string[]
   /** Views hidden from the side half. */
   sideHidden: string[]
+  /** Linked views floating over the view (alone or side by side), front last. */
+  floating: string[]
+  /** Where each floating view sits, as shares of the window. */
+  floatRects: Record<string, Rect>
 }
 
 /**
@@ -167,6 +171,11 @@ export class FramePanel {
   private ui: HTMLDivElement | null = null
   private shown: { tile: Tile; rect: Rect }[] = []
   private opened = false
+  /** Index in `shown` of the first floating view. */
+  private floatStart = 0
+  private menuOpen = false
+  /** One layer per floating window for its header, stacked with its frame. */
+  private readonly floatLayers: HTMLElement[] = []
   private readonly cleanups: (() => void)[] = []
 
   constructor(host: ViewWindow, start: ViewInfo) {
@@ -205,6 +214,7 @@ export class FramePanel {
     this.doc.documentElement.classList.remove('insight-panel-on', 'insight-panel-dragging')
     this.style?.remove()
     this.ui?.remove()
+    this.floatLayers.splice(0).forEach((layer) => layer.remove())
     this.style = null
     this.ui = null
     const framed = this.all.map((t) => t.frame)
@@ -268,6 +278,8 @@ export class FramePanel {
       viewSide: saved.viewSide === 'right' ? 'right' : 'left',
       sideOrder: Array.isArray(saved.sideOrder) ? saved.sideOrder : [],
       sideHidden: Array.isArray(saved.sideHidden) ? saved.sideHidden : [],
+      floating: Array.isArray(saved.floating) ? saved.floating : [],
+      floatRects: saved.floatRects && typeof saved.floatRects === 'object' ? saved.floatRects : {},
     }
     if (this.arrangement.mode === 'panel' && this.tiles.length <= 1) this.arrangement.mode = 'single'
   }
@@ -355,6 +367,8 @@ export class FramePanel {
       viewSide: 'left',
       sideOrder: [],
       sideHidden: [],
+      floating: [],
+      floatRects: {},
     }
   }
 
@@ -372,11 +386,33 @@ export class FramePanel {
     }
     const onResize = (): void => this.render()
     const onKey = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape' && this.opened) this.close()
+      if (event.key !== 'Escape' || !this.opened) return
+      if (this.menuOpen) {
+        this.menuOpen = false
+        this.render()
+      } else this.close()
     }
     this.doc.addEventListener('fullscreenchange', onFullscreen)
     this.host.addEventListener('resize', onResize)
     this.doc.addEventListener('keydown', onKey)
+    // A click elsewhere closes the floating menu
+    const onPointer = (event: PointerEvent): void => {
+      if (!this.menuOpen) return
+      const target = event.target as HTMLElement | null
+      if (target?.closest('.ip-menu, [data-testid="panel-floating"]')) return
+      this.menuOpen = false
+      this.render()
+    }
+    this.doc.addEventListener('pointerdown', onPointer)
+    // A click in a view moves the focus into its frame: the page loses it
+    const onBlur = (): void => {
+      if (!this.menuOpen) return
+      this.menuOpen = false
+      this.render()
+    }
+    this.host.addEventListener('blur', onBlur)
+    this.cleanups.push(() => this.host.removeEventListener('blur', onBlur))
+    this.cleanups.push(() => this.doc.removeEventListener('pointerdown', onPointer))
     // A rerun may replace a frame (or show a view that was hidden): pick it up
     const timer = this.host.setInterval(() => {
       if (this.discover()) {
@@ -476,7 +512,12 @@ export class FramePanel {
         ratio: this.arrangement.ratio,
       })
     }
+    // Linked views floating over the view, as windows the viewer moves
+    const floats = this.floatingKeys()
+    keys = [...keys, ...floats]
+    rects = [...rects, ...floats.map((k) => this.floatRect(k))]
     this.shown = keys.map((key, i) => ({ tile: this.tile(key) as Tile, rect: rects[i] })).filter((s) => s.tile)
+    this.floatStart = this.shown.length - floats.length
 
     // Frames: mark the tiles, place them with a style sheet (Streamlit sets a
     // frame's height on the element as the view grows; the sheet's !important wins)
@@ -491,14 +532,19 @@ export class FramePanel {
         return
       }
       const { rect } = this.shown[index]
-      const top = panel || side ? rect.y + HEADER_HEIGHT : rect.y
-      const frameHeight = panel || side ? rect.height - HEADER_HEIGHT : rect.height
+      const floating = index >= this.floatStart
+      const headed = panel || side || floating
+      const top = headed ? rect.y + HEADER_HEIGHT : rect.y
+      const frameHeight = headed ? rect.height - HEADER_HEIGHT : rect.height
+      // Floating windows above the tiles, the front one last; all below the bar and headers
+      const z = floating ? 2147482900 + (index - this.floatStart) * 2 + 1 : 2147482800
       rules.push(
         `iframe[${TILE_ATTRIBUTE}="${index}"]{visibility:visible!important;position:fixed!important;` +
           `left:${rect.x}px!important;top:${top}px!important;width:${rect.width}px!important;` +
           `height:${frameHeight}px!important;max-width:none!important;min-width:0!important;margin:0!important;` +
-          `z-index:2147483000!important;border:0!important;background:${this.theme.backgroundColor}!important;` +
-          `${panel || side ? `border-radius:0 0 6px 6px;outline:1px solid ${this.border()};` : ''}}`,
+          `z-index:${z}!important;border:0!important;background:${this.theme.backgroundColor}!important;` +
+          `${headed ? `border-radius:0 0 6px 6px;outline:1px solid ${this.border()};` : ''}` +
+          `${floating ? 'box-shadow:0 10px 30px rgba(0,0,0,.28);' : ''}}`,
       )
     })
     if (!this.style) {
@@ -529,7 +575,84 @@ export class FramePanel {
 
   /** The views shown beside the view, side by side. */
   private sideKeys(): string[] {
-    return this.sideOrderAll().filter((k) => k !== this.current && !this.arrangement.sideHidden.includes(k))
+    const floating = this.floatingKeys()
+    return this.sideOrderAll().filter(
+      (k) => k !== this.current && !this.arrangement.sideHidden.includes(k) && !floating.includes(k),
+    )
+  }
+
+  /** The linked views floating over the view, back to front. */
+  private floatingKeys(): string[] {
+    if (this.mode === 'panel') return []
+    const linked = this.tiles.map((t) => t.info.key)
+    return this.arrangement.floating.filter((k) => k !== this.current && linked.includes(k))
+  }
+
+  /** Where a floating view sits, in pixels; a new one opens lower right, offset from the others. */
+  private floatRect(key: string): Rect {
+    const w = this.host.innerWidth
+    const h = this.host.innerHeight
+    const share = this.arrangement.floatRects[key]
+    const n = this.arrangement.floating.indexOf(key)
+    const r = share
+      ? { x: share.x * w, y: share.y * h, width: share.width * w, height: share.height * h }
+      : {
+          // Corners first (lower right, upper right, lower left), then cascading
+          x: w * ([0.61, 0.61, 0.02][n] ?? 0.3 + 0.03 * (n - 3)),
+          y: h * ([0.5, 0.1, 0.5][n] ?? 0.25 + 0.04 * (n - 3)),
+          width: w * 0.37,
+          height: h * 0.43,
+        }
+    const width = Math.min(Math.max(r.width, 220), w - 2 * MARGIN)
+    const height = Math.min(Math.max(r.height, 140), h - BAR_HEIGHT - MARGIN)
+    return {
+      x: Math.round(Math.min(Math.max(r.x, MARGIN), w - width - MARGIN)),
+      y: Math.round(Math.min(Math.max(r.y, BAR_HEIGHT), h - height - MARGIN)),
+      width: Math.round(width),
+      height: Math.round(height),
+    }
+  }
+
+  private setFloatRect(key: string, r: Rect): void {
+    const w = this.host.innerWidth
+    const h = this.host.innerHeight
+    const floatRects = {
+      ...this.arrangement.floatRects,
+      [key]: { x: r.x / w, y: r.y / h, width: r.width / w, height: r.height / h },
+    }
+    this.update({ floatRects })
+  }
+
+  /** Show or remove a linked view as a floating window. */
+  private toggleFloating(key: string): void {
+    const floating = this.arrangement.floating.includes(key)
+      ? this.arrangement.floating.filter((k) => k !== key)
+      : [...this.arrangement.floating, key]
+    this.update({ floating })
+  }
+
+  /** Bring a floating view to the front. */
+  private raise(key: string): void {
+    const floating = this.arrangement.floating
+    if (floating[floating.length - 1] === key) return
+    this.update({ floating: [...floating.filter((k) => k !== key), key] })
+  }
+
+  /** A floating view becomes the view; the view floats where it was. */
+  private floatToMain(key: string): void {
+    const old = this.current
+    const floating = this.arrangement.floating.map((k) => (k === key ? old : k))
+    const floatRects = { ...this.arrangement.floatRects }
+    if (floatRects[key]) floatRects[old] = floatRects[key]
+    if (this.mode === 'side') {
+      const order = this.sideOrderAll()
+      const a = order.indexOf(key)
+      const b = order.indexOf(old)
+      if (a >= 0 && b >= 0) [order[a], order[b]] = [order[b], order[a]]
+      this.arrangement.sideOrder = order
+    }
+    this.current = key
+    this.update({ floating, floatRects })
   }
 
   /** Side by side: `key` becomes the large view, the large view takes its place. */
@@ -583,6 +706,11 @@ html.insight-panel-dragging iframe[${TILE_ATTRIBUTE}] { pointer-events: none !im
 .insight-panel-ui .ip-header .ip-btn { padding: 0 6px; border: 0; background: transparent; font-size: 12px; line-height: 22px; }
 .insight-panel-ui .ip-drop { position: absolute; border: 2px dashed ${t.primaryColor}; border-radius: 6px; background: color-mix(in srgb, ${t.primaryColor} 8%, transparent); pointer-events: none; }
 .insight-panel-ui .ip-ghost { position: absolute; padding: 4px 10px; border-radius: 6px; background: ${t.primaryColor}; color: #fff; font-weight: 600; pointer-events: none; box-shadow: 0 4px 14px rgba(0,0,0,.25); }
+.insight-panel-ui .ip-float { cursor: move; background: color-mix(in srgb, ${t.primaryColor} 12%, ${t.secondaryBackgroundColor}); }
+.insight-panel-ui .ip-resize { position: absolute; width: 14px; height: 14px; cursor: nwse-resize; pointer-events: auto; touch-action: none; background: linear-gradient(135deg, transparent 50%, color-mix(in srgb, ${t.textColor} 45%, transparent) 50%); border-radius: 0 0 6px 0; }
+.insight-panel-ui .ip-menu { position: absolute; display: flex; flex-direction: column; min-width: 220px; padding: 6px; background: ${t.backgroundColor}; border: 1px solid ${this.border()}; border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.18); pointer-events: auto; }
+.insight-panel-ui .ip-menu-title { font-size: 12px; opacity: .65; padding: 2px 8px 6px; }
+.insight-panel-ui .ip-menu .ip-menu-item { border: 0; text-align: left; border-radius: 6px; }
 .insight-panel-ui .ip-gutter { position: absolute; width: ${GAP}px; cursor: col-resize; pointer-events: auto; touch-action: none; }
 .insight-panel-ui .ip-gutter:hover, .insight-panel-ui .ip-gutter.ip-active { background: color-mix(in srgb, ${t.primaryColor} 35%, transparent); border-radius: 4px; }
 `
@@ -596,6 +724,7 @@ html.insight-panel-dragging iframe[${TILE_ATTRIBUTE}] { pointer-events: none !im
     }
     const ui = this.ui
     ui.replaceChildren()
+    this.floatLayers.splice(0).forEach((layer) => layer.remove())
 
     // The bar: which view or panel, switch, layouts, hidden views, exit
     const bar = this.el('div', 'ip-bar')
@@ -654,6 +783,7 @@ html.insight-panel-dragging iframe[${TILE_ATTRIBUTE}] { pointer-events: none !im
       this.hiddenChips(bar, this.arrangement.hidden)
       bar.appendChild(this.el('span', 'ip-hint', 'Drag a title to swap views'))
     }
+    if (!panel) this.floatingMenu(bar, ui)
     bar.appendChild(this.el('span', 'ip-spacer'))
     if (panel || side) bar.appendChild(this.button('Reset', 'Back to the first arrangement', () => this.reset()))
     bar.appendChild(
@@ -673,10 +803,14 @@ html.insight-panel-dragging iframe[${TILE_ATTRIBUTE}] { pointer-events: none !im
       ui.appendChild(this.gutter(leftRect, 'side'))
     }
 
+    // A header over each floating window: drag to move, make main, close; a
+    // handle in its corner resizes it
+    this.shown.slice(this.floatStart).forEach(({ tile, rect }, i) => this.drawFloat(tile, rect, this.floatStart + i))
+
     if (!panel && !side) return
 
     // A header over each tile: drag to swap, make main, show alone, hide
-    this.shown.forEach(({ tile, rect }, index) => {
+    this.shown.slice(0, this.floatStart).forEach(({ tile, rect }, index) => {
       const header = this.el('div', 'ip-header')
       header.dataset.testid = `panel-tile-${index}`
       Object.assign(header.style, {
@@ -701,6 +835,118 @@ html.insight-panel-dragging iframe[${TILE_ATTRIBUTE}] { pointer-events: none !im
     if (panel && this.arrangement.layout === 'focus' && this.shown.length > 1) {
       ui.appendChild(this.gutter(this.shown[0].rect, 'focus'))
     }
+  }
+
+  /** The menu of linked views to float over the view. */
+  private floatingMenu(bar: HTMLElement, ui: HTMLElement): void {
+    const candidates = this.tiles.filter((t) => t.info.key !== this.current)
+    const count = this.floatingKeys().length
+    const toggle = this.button(
+      `▣ Floating${count ? ` (${count})` : ''} ▾`,
+      candidates.length
+        ? 'Choose linked views to float over this one'
+        : 'No other view on the page is linked to this one',
+      () => {
+        this.menuOpen = !this.menuOpen
+        this.render()
+      },
+      { pressed: this.menuOpen, disabled: candidates.length === 0, testId: 'panel-floating' },
+    )
+    bar.appendChild(toggle)
+    if (!this.menuOpen || candidates.length === 0) return
+    const menu = this.el('div', 'ip-menu')
+    menu.dataset.testid = 'panel-floating-menu'
+    menu.appendChild(this.el('div', 'ip-menu-title', 'Linked views'))
+    for (const tile of candidates) {
+      const on = this.arrangement.floating.includes(tile.info.key)
+      const item = this.button(
+        `${on ? '☑' : '☐'} ${tile.info.title}`,
+        `${on ? 'Close' : 'Float'} ${tile.info.title}`,
+        () => this.toggleFloating(tile.info.key),
+      )
+      item.classList.add('ip-menu-item')
+      item.setAttribute('role', 'menuitemcheckbox')
+      item.setAttribute('aria-checked', String(on))
+      menu.appendChild(item)
+    }
+    // Under its button, once the bar has laid out
+    requestAnimationFrame(() => {
+      const r = toggle.getBoundingClientRect()
+      Object.assign(menu.style, { left: `${r.left}px`, top: `${r.bottom + 4}px` })
+    })
+    ui.appendChild(menu)
+  }
+
+  private drawFloat(tile: Tile, rect: Rect, index: number): void {
+    // Its own layer right above its frame, so a window in front covers the header of one behind
+    const ui = this.el('div', 'insight-panel-ui')
+    ui.style.zIndex = String(2147482900 + (index - this.floatStart) * 2 + 2)
+    this.doc.body.appendChild(ui)
+    this.floatLayers.push(ui)
+    const key = tile.info.key
+    const header = this.el('div', 'ip-header ip-float')
+    header.dataset.testid = `panel-float-${index - this.floatStart}`
+    Object.assign(header.style, { left: `${rect.x}px`, top: `${rect.y}px`, width: `${rect.width}px` })
+    header.title = 'Drag to move'
+    header.append(this.el('span', 'ip-grip', '⋮⋮'), this.el('span', 'ip-name', tile.info.title))
+    header.appendChild(this.button('⤢ Main', 'Make this the large view', () => this.floatToMain(key)))
+    header.appendChild(this.button('✕', 'Close this window', () => this.toggleFloating(key)))
+    const grip = this.el('div', 'ip-resize')
+    grip.title = 'Drag to resize'
+    grip.dataset.testid = `panel-float-resize-${index - this.floatStart}`
+    Object.assign(grip.style, { left: `${rect.x + rect.width - 14}px`, top: `${rect.y + rect.height - 14}px` })
+    header.addEventListener('pointerdown', (event) => this.startFloatDrag(event, header, grip, tile, rect, 'move'))
+    grip.addEventListener('pointerdown', (event) => this.startFloatDrag(event, header, grip, tile, rect, 'resize'))
+    ui.append(header, grip)
+  }
+
+  /** Move or resize a floating window; the frame follows the pointer, the arrangement is saved on release. */
+  private startFloatDrag(
+    event: PointerEvent,
+    header: HTMLElement,
+    grip: HTMLElement,
+    tile: Tile,
+    start: Rect,
+    kind: 'move' | 'resize',
+  ): void {
+    if ((event.target as HTMLElement).closest('.ip-btn') || event.button !== 0) return
+    event.preventDefault()
+    const target = event.currentTarget as HTMLElement
+    target.setPointerCapture(event.pointerId)
+    this.doc.documentElement.classList.add('insight-panel-dragging')
+    const x0 = event.clientX
+    const y0 = event.clientY
+    let rect = { ...start }
+    const frame = tile.frame.style
+    const place = (): void => {
+      frame.setProperty('left', `${rect.x}px`, 'important')
+      frame.setProperty('top', `${rect.y + HEADER_HEIGHT}px`, 'important')
+      frame.setProperty('width', `${rect.width}px`, 'important')
+      frame.setProperty('height', `${rect.height - HEADER_HEIGHT}px`, 'important')
+      Object.assign(header.style, { left: `${rect.x}px`, top: `${rect.y}px`, width: `${rect.width}px` })
+      Object.assign(grip.style, { left: `${rect.x + rect.width - 14}px`, top: `${rect.y + rect.height - 14}px` })
+    }
+    const move = (e: PointerEvent): void => {
+      const dx = e.clientX - x0
+      const dy = e.clientY - y0
+      rect =
+        kind === 'move'
+          ? { ...start, x: start.x + dx, y: Math.max(BAR_HEIGHT, start.y + dy) }
+          : { ...start, width: Math.max(220, start.width + dx), height: Math.max(140, start.height + dy) }
+      place()
+    }
+    const end = (): void => {
+      target.removeEventListener('pointermove', move)
+      target.removeEventListener('pointerup', end)
+      target.removeEventListener('pointercancel', end)
+      this.doc.documentElement.classList.remove('insight-panel-dragging')
+      for (const property of ['left', 'top', 'width', 'height']) frame.removeProperty(property)
+      this.arrangement.floating = [...this.arrangement.floating.filter((k) => k !== tile.info.key), tile.info.key]
+      this.setFloatRect(tile.info.key, rect)
+    }
+    target.addEventListener('pointermove', move)
+    target.addEventListener('pointerup', end)
+    target.addEventListener('pointercancel', end)
   }
 
   /** A chip in the bar for each hidden view, showing it again. */
