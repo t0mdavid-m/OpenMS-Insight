@@ -76,7 +76,22 @@
 
     <div class="structure-container" :style="{ height: `${(args.viewerHeight ?? 480) + rowFill}px` }">
       <div ref="viewer" class="structure-viewer" :class="{ 'structure-hidden': !loaded }"></div>
-      <div v-if="!loaded" class="structure-placeholder">
+      <div v-if="!loaded && isLoading" class="structure-placeholder">
+        <div class="structure-loading">
+          <div class="text-body-2 mb-2">{{ loadingText }}</div>
+          <v-progress-linear
+            :model-value="loadingPercent ?? 0"
+            :indeterminate="loadingPercent === undefined"
+            color="primary"
+            height="6"
+            rounded
+          ></v-progress-linear>
+          <div v-if="loadingPercent !== undefined" class="text-caption text-medium-emphasis mt-1">
+            {{ Math.round(loadingPercent) }}%
+          </div>
+        </div>
+      </div>
+      <div v-else-if="!loaded" class="structure-placeholder">
         <v-alert :type="placeholderType" variant="tonal" density="comfortable" max-width="560">
           {{ placeholderText }}
           <div v-if="args.structureUploads && canUpload" class="mt-2">
@@ -335,6 +350,20 @@ export default defineComponent({
         return `${label} on chain${list.length > 1 ? 's' : ''} ${list.join(', ')}`
       })
       return `; ${parts.join('; ')} (its own matched ions)`
+    },
+    // The structure is being fetched (status 'loading') or, once it is here,
+    // being drawn
+    isLoading(): boolean {
+      if (this.entry === undefined || this.loadError) return false
+      return this.structure?.status === 'loading' || this.structure?.status === 'ok'
+    },
+    loadingPercent(): number | undefined {
+      const progress = this.structure?.status === 'loading' ? this.structure.progress : undefined
+      return typeof progress === 'number' ? Math.min(100, Math.max(0, progress * 100)) : undefined
+    },
+    loadingText(): string {
+      if (this.structure?.status === 'loading') return this.structure.message ?? 'Loading structure...'
+      return 'Drawing structure...'
     },
     placeholderType(): 'info' | 'warning' {
       if (this.structure?.status === 'unavailable' || this.loadError) return 'warning'
@@ -973,6 +1002,11 @@ export default defineComponent({
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+.structure-loading {
+  width: min(360px, 80%);
+  text-align: center;
 }
 
 /* No extra padding around the notice text (as in Vuetify 3.3) */
