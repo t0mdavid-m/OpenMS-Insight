@@ -35,7 +35,7 @@ import { HELP_KEY, createHelpState } from './composables/useHelp'
 import { useTheme } from 'vuetify'
 import { stateValues, useStreamlitDataStore } from './stores/streamlit-data'
 import { useSelectionStore } from '@/stores/selection'
-import { Streamlit, type RenderData } from 'streamlit-component-lib'
+import { getHost, type RenderUpdate } from '@/host'
 import type { ComponentArgs, ComponentLayout } from './types/component'
 import { applyAppTheme } from './utils/appTheme'
 import { fullscreen, resizePlots, screenHeight } from './utils/fullscreen'
@@ -214,8 +214,8 @@ export default defineComponent({
       }
       // The view's last height, so Python reserves it when the view is drawn again
       if (reportedFrameHeight > 0) plainState._frameHeight = reportedFrameHeight
-      Streamlit.setComponentValue(plainState)
-      console.log('[App] setComponentValue CALLED')
+      getHost().sendState(plainState)
+      console.log('[App] sendState CALLED')
     }
 
     // Debounced version for selection changes - batches rapid clicks. A change
@@ -280,7 +280,7 @@ export default defineComponent({
       () => streamlitDataStore.allDataForDrawing?.height,
       (newHeight) => {
         if (newHeight && typeof newHeight === 'number') {
-          Streamlit.setFrameHeight(newHeight)
+          getHost().setHeight(newHeight)
         }
       },
       { immediate: true }
@@ -291,6 +291,7 @@ export default defineComponent({
   data() {
     return {
       resizeObserver: undefined as ResizeObserver | undefined,
+      stopRenders: undefined as (() => void) | undefined,
     }
   },
   computed: {
@@ -381,10 +382,10 @@ export default defineComponent({
     },
   },
   created() {
-    Streamlit.setComponentReady()
+    getHost().ready()
     // No height of its own here: the frame starts at the height Python gave the
     // view and keeps it until the view has its data (see mounted)
-    Streamlit.events.addEventListener(Streamlit.RENDER_EVENT, this.updateStreamlitData)
+    this.stopRenders = getHost().onRender(this.updateStreamlitData)
   },
   mounted() {
     // Use ResizeObserver to update frame height only when size actually changes
@@ -408,12 +409,12 @@ export default defineComponent({
     )
   },
   unmounted() {
-    Streamlit.events.removeEventListener(Streamlit.RENDER_EVENT, this.updateStreamlitData)
+    this.stopRenders?.()
     if (this.resizeObserver) {
       this.resizeObserver.disconnect()
     }
   },
-  // Removed: updated() hook that called Streamlit.setFrameHeight()
+  // Removed: updated() hook that called getHost().setHeight()
   // This was redundant - height is now set explicitly by components
   // and via the watch on allDataForDrawing.height
   methods: {
@@ -429,7 +430,7 @@ export default defineComponent({
       const height = this.viewHeight()
       if (height <= 0) return
       reportedFrameHeight = height
-      Streamlit.setFrameHeight(height)
+      getHost().setHeight(height)
     },
     /** Bottom of the view in the document, its last element's margin included. */
     viewHeight(): number {
@@ -438,8 +439,7 @@ export default defineComponent({
       const margin = last ? parseFloat(getComputedStyle(last).marginBottom) || 0 : 0
       return Math.ceil(root.getBoundingClientRect().bottom + window.scrollY + margin)
     },
-    async updateStreamlitData(event: Event): Promise<void> {
-      const detail = (event as CustomEvent<RenderData>).detail
+    async updateStreamlitData(detail: RenderUpdate): Promise<void> {
       // The app's fonts and primary colour, so the frame matches the page around it
       applyAppTheme(detail.theme)
       this.streamlitDataStore.updateRenderData(detail)
