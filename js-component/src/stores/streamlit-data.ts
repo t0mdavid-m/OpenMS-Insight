@@ -7,12 +7,9 @@
 
 import { defineStore } from 'pinia'
 import { markRaw } from 'vue'
-import type { RenderData } from 'streamlit-component-lib'
-import { ArrowTable } from 'streamlit-component-lib'
 import { Vector } from 'apache-arrow'
 import { useSelectionStore } from '@/stores/selection'
-import type { Theme } from '@/host'
-import { toTheme } from '@/host/streamlit'
+import { getHost, type HostTable, type RenderUpdate, type Theme } from '@/host'
 import type { ComponentLayout, StreamlitData } from '@/types/component'
 
 /** An Arrow Vector, from this bundle's apache-arrow or another copy of it. */
@@ -64,7 +61,7 @@ let previousTables: { hash: string; tables: Record<string, unknown> }[] = []
 
 export const useStreamlitDataStore = defineStore('streamlit-data', {
   state: () => ({
-    renderData: null as RenderData | null,
+    renderData: null as RenderUpdate | null,
     dataForDrawing: {} as Record<string, unknown>,
     hash: '' as string,
     // Annotations set by components like SequenceView to share with Python
@@ -90,11 +87,11 @@ export const useStreamlitDataStore = defineStore('streamlit-data', {
 
     allDataForDrawing: (state) => state.dataForDrawing,
 
-    theme: (state): Theme | undefined => toTheme(state.renderData?.theme),
+    theme: (state): Theme | undefined => state.renderData?.theme,
   },
 
   actions: {
-    updateRenderData(newData: RenderData) {
+    updateRenderData(newData: RenderUpdate) {
       const selectionStore = useSelectionStore()
 
       // Extract selection store data before processing
@@ -197,7 +194,7 @@ export const useStreamlitDataStore = defineStore('streamlit-data', {
           this.renderData.args.components = newData.args.components
         }
         for (const [key, value] of Object.entries(newData.args as StreamlitData)) {
-          if (!(value instanceof ArrowTable)) this.dataForDrawing[key] = value
+          if (!getHost().isTable(value)) this.dataForDrawing[key] = value
         }
         return
       }
@@ -235,7 +232,7 @@ export const useStreamlitDataStore = defineStore('streamlit-data', {
         // can each contribute their data (tableData, heatmapData, plotData, etc.)
         const data = newData.args as StreamlitData
         Object.entries(data).forEach(([key, value]) => {
-          if (value instanceof ArrowTable) {
+          if (getHost().isTable(value)) {
             // Use column-based parsing for plot data (LinePlot's `plotData`,
             // MirrorPlot's `plotDataTop`/`plotDataBottom`) — more efficient for plotting.
             // Use row-based parsing for tableData (needed for Tabulator) and
@@ -341,10 +338,10 @@ export const useStreamlitDataStore = defineStore('streamlit-data', {
       }
       for (const name of delta.tables) {
         const held = source[name] as Record<string, unknown>[]
-        const runs = (args[`${name}__src`] as ArrowTable).table
+        const runs = (args[`${name}__src`] as HostTable).table
         const starts = runs.getChild('s')!.toArray() as Int32Array
         const lengths = runs.getChild('n')!.toArray() as Int32Array
-        const added = this.parseArrowTable(args[`${name}__add`] as ArrowTable)
+        const added = this.parseArrowTable(args[`${name}__add`] as HostTable)
         const rows: Record<string, unknown>[] = []
         for (let r = 0; r < starts.length; r++) {
           const s = starts[r]
@@ -368,7 +365,7 @@ export const useStreamlitDataStore = defineStore('streamlit-data', {
      * Optimized to use bulk column extraction via toArray() instead of
      * row-by-row random access. This is significantly faster for large tables.
      */
-    parseArrowTable(arrowTable: ArrowTable): Record<string, unknown>[] {
+    parseArrowTable(arrowTable: HostTable): Record<string, unknown>[] {
       const numRows = arrowTable.table.numRows
       const columnNames = arrowTable.table.schema.fields.map((field) => field.name)
 
@@ -411,7 +408,7 @@ export const useStreamlitDataStore = defineStore('streamlit-data', {
      *
      * Optimized to use bulk toArray() extraction instead of row-by-row access.
      */
-    parseArrowTableToColumns(arrowTable: ArrowTable): Record<string, unknown[]> {
+    parseArrowTableToColumns(arrowTable: HostTable): Record<string, unknown[]> {
       const columns: Record<string, unknown[]> = {}
       const columnNames = arrowTable.table.schema.fields.map((field) => field.name)
 
