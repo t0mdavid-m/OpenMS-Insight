@@ -1,33 +1,38 @@
 """A host without Streamlit: views in a plain web page, linked over WebSockets.
 
 The proof for ADR 0002 that the engine and the views run without Streamlit.
-Each view is the same bundle Streamlit uses, in its own iframe, talking to this
-server over a WebSocket; the server keeps one session store per page and
-answers every message directly, with no script rerun.
+Each view is the same bundle Streamlit uses, in its own iframe or as an
+``<openms-insight-view>`` element, talking to this server over a WebSocket; the
+server keeps one session store per page and answers every message directly,
+with no script rerun.
 
     server = InsightServer(title="Spectra")
     server.add("spectra", spectra_table, height=300)
     server.add("spectrum", spectrum_plot)
     server.run(port=8000)
 
-Needs the ``server`` extra (Starlette and Uvicorn). The payload a view receives
-is the one ``rendering/bridge.py`` sends to Streamlit, with tables as Arrow IPC;
-moving both hosts to the protocol messages of ``openms_insight.contracts`` is a
-later step.
+Needs the ``server`` extra (Starlette and Uvicorn). Views and server exchange
+the messages of the view protocol (``openms_insight.contracts``,
+docs/view-protocol.md): ``render``, ``selection`` and ``error`` to a view,
+``select``, ``request`` and ``event`` from it. A view is sent only what it does
+not hold: data it was sent last is ``unchanged``, a table a component lists in
+``_delta_tables`` goes as the rows that are new.
 """
 
 from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import html
 import json
 import math
-import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ..contracts import ProtocolError, validate_to_engine, validate_to_view
+from ..core.payload import as_delta, hash_data
 from ..core.session import use_session_store
 from ..core.state import StateManager
 
@@ -38,6 +43,9 @@ if TYPE_CHECKING:
     from ..core.base import BaseComponent
 
 DIST = Path(__file__).resolve().parent.parent / "js-component" / "dist"
+
+# Keys of the selection state that are not selections
+_STATE_META = frozenset({"id", "counter", "selection_counter", "pagination_counter"})
 
 
 def _install_hint() -> ImportError:
@@ -50,8 +58,12 @@ def _install_hint() -> ImportError:
 # --- Payload encoding ----------------------------------------------------------
 
 
+def _is_frame(value: Any) -> bool:
+    return hasattr(value, "to_arrow") or type(value).__name__ == "DataFrame"
+
+
 def _encode_table(frame: Any) -> dict[str, str]:
-    """A pandas or polars DataFrame as {"__arrow__": base64 Arrow IPC stream}."""
+    """A pandas or polars DataFrame as {"arrow": base64 Arrow IPC stream}."""
     import pyarrow as pa
 
     if hasattr(frame, "to_arrow"):  # polars
@@ -61,12 +73,12 @@ def _encode_table(frame: Any) -> dict[str, str]:
     sink = pa.BufferOutputStream()
     with pa.ipc.new_stream(sink, table.schema) as writer:
         writer.write_table(table)
-    return {"__arrow__": base64.b64encode(sink.getvalue().to_pybytes()).decode()}
+    return {"arrow": base64.b64encode(sink.getvalue().to_pybytes()).decode()}
 
 
 def _jsonable(value: Any) -> Any:
-    """Plain JSON: tables encoded, numpy scalars unwrapped, NaN and inf as null."""
-    if hasattr(value, "to_arrow") or type(value).__name__ == "DataFrame":
+    """Plain JSON: numpy scalars and arrays unwrapped, NaN and inf as null."""
+    if _is_frame(value):
         return _encode_table(value)
     if isinstance(value, dict):
         return {str(k): _jsonable(v) for k, v in value.items()}
@@ -79,6 +91,56 @@ def _jsonable(value: Any) -> Any:
     return value
 
 
+def _data_hash(data: dict[str, Any]) -> str:
+    """Hash of a view's data: its tables and every other value it is sent.
+
+    ``hash_data`` leaves out most ``_`` keys (e.g. the plot configuration),
+    which the Streamlit bridge sends with every render; this host sends a
+    view nothing when the hash is the one it holds, so they count here.
+    """
+    others = {k: v for k, v in data.items() if k.startswith("_") and not _is_frame(v)}
+    extra = json.dumps(_jsonable(others), sort_keys=True, default=str)
+    return hashlib.sha256(f"{hash_data(data)}|{extra}".encode()).hexdigest()
+
+
+def _view_data(payload: dict[str, Any], data_hash: str) -> dict[str, Any]:
+    """A view's data payload as the protocol's ViewData."""
+    delta = payload.get("_delta")
+    sources: dict[str, Any] = {}
+    tables: dict[str, Any] = {}
+    values: dict[str, Any] = {}
+    for key, value in payload.items():
+        if key in ("_delta", "_hash"):
+            continue
+        name = key.removesuffix("__src").removesuffix("__add")
+        if delta and name in delta["tables"] and key != name:
+            target = sources if key.endswith("__src") else tables
+            target[name] = _encode_table(value)
+        elif _is_frame(value):
+            tables[key] = _encode_table(value)
+        else:
+            values[key] = _jsonable(value)
+    data: dict[str, Any] = {"hash": data_hash, "tables": tables}
+    if values:
+        data["values"] = values
+    if delta:
+        data["delta"] = {"base": delta["base"], "sources": sources}
+    return data
+
+
+def _selection(session_id: str, state: dict[str, Any]) -> dict[str, Any]:
+    """The protocol's SelectionState of a StateManager state."""
+    return {
+        "session": session_id,
+        "revision": int(state.get("counter", 0)),
+        "values": {
+            key: _jsonable(value)
+            for key, value in state.items()
+            if key not in _STATE_META and value is not None
+        },
+    }
+
+
 # --- Sessions ------------------------------------------------------------------
 
 
@@ -89,9 +151,23 @@ class _View:
 
 
 @dataclass
+class _Link:
+    """One view's connection, and what it was sent."""
+
+    socket: WebSocket
+    # The data hash sent last; data of this hash goes as "unchanged"
+    sent: str | None = None
+    # The arguments sent last (JSON); unchanged with the data, the view is only
+    # sent the selection
+    args: str | None = None
+    # Row hashes of the delta tables sent, by data hash (core.payload.as_delta)
+    versions: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
 class _Session:
     store: dict[str, Any] = field(default_factory=dict)
-    sockets: dict[str, WebSocket] = field(default_factory=dict)
+    links: dict[str, _Link] = field(default_factory=dict)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -111,8 +187,9 @@ class InsightServer:
 
     # --- Rendering (runs in a worker thread, inside the session's store) -------
 
-    def _render(self, view_id: str) -> dict[str, Any]:
-        """The render a view receives: its arguments, data and the selection."""
+    def _render(self, session_id: str, view_id: str, link: _Link) -> dict[str, Any]:
+        """The message a view is sent: a render, or only the selection when its
+        arguments and data are the ones it holds."""
         view = self._views[view_id]
         component = view.component
         manager = StateManager()
@@ -123,6 +200,7 @@ class InsightServer:
             if manager.get_selection(identifier) is None:
                 manager.set_selection(identifier, value)
         state = manager.get_state_for_vue()
+        selection = _selection(session_id, state)
 
         args = component._get_component_args()
         args["height"] = view.height
@@ -131,52 +209,71 @@ class InsightServer:
         if getattr(component, "_toolbar_settings", None):
             args["toolbarSettings"] = component._toolbar_settings
         args.update(component._state_args(state))
-
         filters = getattr(component, "_filters", None) or {}
+        kind = args.pop("componentType", type(component).__name__)
+        view_args = _jsonable(
+            {
+                **args,
+                "component": kind,
+                "interactivity": getattr(component, "_interactivity", None) or {},
+                "filters": filters,
+            }
+        )
+        args_json = json.dumps(view_args, sort_keys=True)
+
         defaults = getattr(component, "_filter_defaults", None) or {}
         awaiting = any(
             state.get(identifier) is None and identifier not in defaults
             for identifier in filters
         )
-        payload: dict[str, Any] = {
-            "components": [[{"componentArgs": args}]],
-            "selection_store": state,
-            "awaitingFilter": awaiting,
-        }
         if awaiting:
-            payload.update(hash="awaiting_filter", dataChanged=False)
+            data: dict[str, Any] = {"status": "awaitingFilter"}
+            link.sent = None
         else:
-            data = component._prepare_vue_data(state)
-            payload.update(data)
-            payload.update(
-                hash=str(data.get("_hash") or uuid.uuid4().hex), dataChanged=True
-            )
-        return {"type": "render", "args": _jsonable(payload)}
+            payload = component._prepare_vue_data(state)
+            data_hash = _data_hash(payload)
+            if data_hash == link.sent:
+                if args_json == link.args:
+                    return {"type": "selection", "selection": selection}
+                data = {"status": "unchanged", "hash": data_hash}
+            else:
+                names = getattr(component, "_delta_tables", ())
+                if names:
+                    payload, link.versions = as_delta(
+                        payload, names, link.versions, link.sent, data_hash
+                    )
+                data = _view_data(payload, data_hash)
+                link.sent = data_hash
+        link.args = args_json
+        return {
+            "type": "render",
+            "view": view_id,
+            "args": view_args,
+            "selection": selection,
+            "data": data,
+        }
 
-    def _apply(self, view_id: str, state: dict[str, Any]) -> bool:
-        """Apply what a view sent; return whether other views must redraw."""
-        manager = StateManager()
-        changed = manager.update_from_vue(
-            {k: v for k, v in state.items() if not k.startswith("_")}
-        )
-        event = state.get("_event")
-        if isinstance(event, dict):
-            changed = self._views[view_id].component._handle_event(event) or changed
-        return changed
+    def _apply(self, view_id: str, message: dict[str, Any]) -> bool:
+        """Apply a select or event message; return whether views must redraw."""
+        if message["type"] == "select":
+            return StateManager().apply_changes(message["changes"], message["base"])
+        if message["type"] == "event":
+            return bool(self._views[view_id].component._handle_event(message["event"]))
+        return False
 
     # --- Transport ---------------------------------------------------------------
 
-    async def _send(self, session: _Session, view_id: str) -> None:
-        socket = session.sockets.get(view_id)
-        if socket is None:
+    async def _send(self, session_id: str, session: _Session, view_id: str) -> None:
+        link = session.links.get(view_id)
+        if link is None:
             return
 
         def render() -> dict[str, Any]:
             with use_session_store(session.store):
-                return self._render(view_id)
+                return validate_to_view(self._render(session_id, view_id, link))
 
         message = await asyncio.to_thread(render)
-        await socket.send_text(json.dumps(message))
+        await link.socket.send_text(json.dumps(message))
 
     async def _connect(self, socket: WebSocket) -> None:
         view_id = socket.query_params.get("view", "")
@@ -186,33 +283,41 @@ class InsightServer:
             return
         await socket.accept()
         session = self._sessions.setdefault(session_id, _Session())
-        session.sockets[view_id] = socket
+        link = session.links[view_id] = _Link(socket)
         try:
             async with session.lock:
-                await self._send(session, view_id)
+                await self._send(session_id, session, view_id)
             while True:
-                state = json.loads(await socket.receive_text())
-                if not isinstance(state, dict):
+                text = await socket.receive_text()
+                try:
+                    message = validate_to_engine(json.loads(text))
+                    if message["view"] != view_id:
+                        raise ProtocolError(f"message.view: this is {view_id!r}")
+                except (ValueError, ProtocolError) as err:
+                    error = {"type": "error", "view": view_id, "message": str(err)}
+                    await socket.send_text(json.dumps(error))
                     continue
                 async with session.lock:
+                    if message["type"] == "request":
+                        # The view lacks data: send it in full
+                        link.sent, link.args, link.versions = None, None, {}
+                        await self._send(session_id, session, view_id)
+                        continue
 
-                    def apply(state: dict[str, Any] = state) -> bool:
+                    def apply(message: dict[str, Any] = message) -> bool:
                         with use_session_store(session.store):
-                            return self._apply(view_id, state)
+                            return self._apply(view_id, message)
 
-                    changed = await asyncio.to_thread(apply)
-                    if changed:
-                        for other in list(session.sockets):
-                            await self._send(session, other)
-                    elif state.get("_requestData"):
-                        await self._send(session, view_id)
+                    if await asyncio.to_thread(apply):
+                        for other in list(session.links):
+                            await self._send(session_id, session, other)
         except Exception as err:  # disconnect or a closed socket
             if type(err).__name__ != "WebSocketDisconnect":
                 raise
         finally:
-            if session.sockets.get(view_id) is socket:
-                del session.sockets[view_id]
-            if not session.sockets:
+            if session.links.get(view_id) is link:
+                del session.links[view_id]
+            if not session.links:
                 self._sessions.pop(session_id, None)
 
     def _page(self) -> str:

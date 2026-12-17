@@ -24,14 +24,19 @@
     },
     "delta": {
       "base": "ab12",
-      "tables": [
-        "tableData"
-      ]
+      "sources": {
+        "tableData": {
+          "arrow": "QVJST1cx"
+        }
+      }
     },
-    "pagination": {
-      "page": 2,
-      "pageSize": 100,
-      "totalRows": 5321
+    "values": {
+      "_pagination": {
+        "page": 2,
+        "page_size": 100,
+        "total_rows": 5321,
+        "total_pages": 54
+      }
     }
   }
 }

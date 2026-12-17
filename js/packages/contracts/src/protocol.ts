@@ -29,12 +29,23 @@ export interface ViewArgs {
   [option: string]: unknown
 }
 
+/**
+ * A table named in `sources` holds only the rows the view does not hold; its
+ * runs (columns `s`, `n`) say where each row of the new table comes from: `n`
+ * rows of the table of hash `base` from row `s` on (s >= 0), or `n` rows of the
+ * sent rows from row -(s + 1) on (s < 0).
+ */
+export interface DataDelta {
+  base: DataHash
+  sources: Record<string, ArrowPayload>
+}
+
 export interface ViewData {
   hash: DataHash
   tables: Record<string, ArrowPayload>
-  plotConfig?: Record<string, unknown>
-  delta?: { base: DataHash; tables: string[] }
-  pagination?: { page: number; pageSize: number; totalRows: number }
+  /** The view's other data as plain JSON, under the names the view reads. */
+  values?: Record<string, unknown>
+  delta?: DataDelta
 }
 
 export const DATA_STATUSES = ['awaitingFilter', 'loading', 'unchanged'] as const

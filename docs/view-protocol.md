@@ -59,12 +59,30 @@ interface ViewArgs {                 // today's componentArgs
 interface ViewData {
   hash: DataHash
   tables: Record<string, ArrowIPC>   // e.g. plotData, tableData
-  plotConfig?: Record<string, unknown>
-  delta?: { base: DataHash; tables: string[] }   // today's _delta
-  pagination?: { page: number; pageSize: number; totalRows: number }
+  values?: Record<string, unknown>   // everything else, as JSON (e.g. _plotConfig, _pagination)
+  delta?: { base: DataHash; sources: Record<string, ArrowIPC> }   // today's _delta
 }
 type ArrowIPC = { arrow: string }    // base64 Arrow IPC stream (JSON encoding)
 ```
+
+`values` keeps the names the views read today (`_plotConfig`, `_pagination`,
+`_navigate_to_page`, ...); typing them per view is the open question on
+`ViewArgs` below.
+
+A table named in `delta.sources` holds only the rows the view does not hold.
+Its source table has columns `s` and `n`, runs of rows in the order of the new
+table: `n` rows of the table of hash `base` from row `s` on (`s >= 0`), or `n` of
+the sent rows from row `-(s + 1)` on (`s < 0`). A view that does not hold `base`
+sends `request`, which is answered with the full data.
+
+### Sending only what a view lacks
+
+A host remembers per view the data hash it sent last. Data of that hash goes as
+`{ status: 'unchanged', hash }`; when the arguments are also those sent last, the
+view is sent only a `selection` message. A `request` makes the host forget what it
+sent, so the answer carries the full data. The WebSocket host
+(`openms_insight.hosts.server`) works this way; the Streamlit bridge still sends
+its own payload.
 
 ## View to engine
 
@@ -77,10 +95,13 @@ type ToEngine =
   | { type: 'event'; view: ViewId; nonce: string; event: Record<string, unknown> }
 ```
 
-`select.changes` may only hold identifiers in the view's `interactivity` (its
-owned keys). `base` is the `revision` the view last saw; the engine applies the
-change and answers with a new `selection`, so a change from an older base is
-still applied key by key instead of overwriting another view's keys.
+`select.changes` should only hold identifiers the view owns (its `interactivity`,
+a table's pagination key, a sequence view's sequence and modification keys); the
+engine does not enforce that yet. `base` is the `revision` the view last saw,
+counting its own changes; the engine applies the change key by key
+(`StateManager.apply_changes`), moves `revision` past `base`, and answers every
+view of the session, so a change from an older base never overwrites another
+view's keys.
 
 ## Host to view
 
