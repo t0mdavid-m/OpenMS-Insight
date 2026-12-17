@@ -51,7 +51,11 @@ export default defineConfig({
   ],
   resolve: {
     alias: {
-      '@': fileURLToPath(new URL('./src', import.meta.url))
+      '@': fileURLToPath(new URL('./src', import.meta.url)),
+      // The view protocol, from source: no separate build step for the bundle
+      '@openms-insight/contracts': fileURLToPath(
+        new URL('../js/packages/contracts/src/index.ts', import.meta.url)
+      )
     }
   },
   base: './',

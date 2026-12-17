@@ -70,7 +70,7 @@
 
 <script lang="ts">
 import { defineComponent, type PropType } from 'vue'
-import type { Theme } from 'streamlit-component-lib'
+import type { Theme } from '@/host'
 import type { AnnotatedFragment } from '@/types/protein-sequence-data'
 
 // Internal ion types are "<N-end type>/<C-end type>" (e.g. "b/y")

@@ -7,10 +7,12 @@
 
 import { defineStore } from 'pinia'
 import { markRaw } from 'vue'
-import type { RenderData, Theme } from 'streamlit-component-lib'
+import type { RenderData } from 'streamlit-component-lib'
 import { ArrowTable } from 'streamlit-component-lib'
 import { Vector } from 'apache-arrow'
 import { useSelectionStore } from '@/stores/selection'
+import type { Theme } from '@/host'
+import { toTheme } from '@/host/streamlit'
 import type { ComponentLayout, StreamlitData } from '@/types/component'
 
 /** An Arrow Vector, from this bundle's apache-arrow or another copy of it. */
@@ -88,7 +90,7 @@ export const useStreamlitDataStore = defineStore('streamlit-data', {
 
     allDataForDrawing: (state) => state.dataForDrawing,
 
-    theme: (state): Theme | undefined => state.renderData?.theme,
+    theme: (state): Theme | undefined => toTheme(state.renderData?.theme),
   },
 
   actions: {

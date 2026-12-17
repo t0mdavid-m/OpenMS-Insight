@@ -1,11 +1,16 @@
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import App from './App.vue'
+import { setHost } from './host'
+import { streamlitHost } from './host/streamlit'
 
 // Vuetify
 import '@mdi/font/css/materialdesignicons.css'
 import 'vuetify/styles'
 import { createVuetify } from 'vuetify'
+
+// This bundle runs inside Streamlit
+setHost(streamlitHost)
 
 const app = createApp(App)
 

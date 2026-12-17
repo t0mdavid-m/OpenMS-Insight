@@ -113,7 +113,7 @@
 <script lang="ts">
 import { defineComponent, markRaw, type PropType } from 'vue'
 import FullscreenButton from '@/components/FullscreenButton.vue'
-import { Streamlit, type Theme } from 'streamlit-component-lib'
+import { getHost, type Theme } from '@/host'
 import { useStreamlitDataStore } from '@/stores/streamlit-data'
 import { useSelectionStore } from '@/stores/selection'
 import { publishRowFill, rowFillExtra, watchRow } from '@/utils/rowFill'
@@ -451,7 +451,7 @@ export default defineComponent({
   },
   mounted() {
     this.loadStructure()
-    this.resizeObserver = new ResizeObserver(() => Streamlit.setFrameHeight())
+    this.resizeObserver = new ResizeObserver(() => getHost().setHeight())
     this.resizeObserver.observe(document.body)
     if (this.args.fillRow !== false) {
       publishRowFill(0)
