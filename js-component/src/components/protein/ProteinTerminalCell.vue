@@ -48,7 +48,7 @@ v-model="menuOpen" activator="parent" location="end" :open-on-click="false" :clo
 <script lang="ts">
 import { useStreamlitDataStore } from '@/stores/streamlit-data'
 import { useModificationStore } from '@/stores/variable-modification'
-import type { Theme } from 'streamlit-component-lib'
+import type { Theme } from '@/host'
 import type { PropType } from 'vue'
 import { defineComponent } from 'vue'
 import { modificationOptions, type ModificationOption } from '@/components/sequence/modification'

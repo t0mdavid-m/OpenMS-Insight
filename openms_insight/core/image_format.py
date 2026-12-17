@@ -17,6 +17,8 @@ outside a session (scripts, tests) it is process wide.
 
 from typing import Any
 
+from .session import active_session_store
+
 IMAGE_FORMATS = ("svg", "png", "jpeg", "webp")
 DEFAULT_IMAGE_FORMAT = "svg"
 
@@ -45,7 +47,11 @@ def validate_image_format(image_format: Any, allow_none: bool = False) -> str | 
 
 
 def _session_state() -> Any:
-    """st.session_state while a Streamlit script runs, else None."""
+    """The store a host made current, st.session_state while a Streamlit
+    script runs, else None."""
+    store = active_session_store()
+    if store is not None:
+        return store
     try:
         from streamlit.runtime.scriptrunner import get_script_run_ctx
 

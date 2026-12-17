@@ -86,6 +86,7 @@ export default defineComponent({
       },
       title: computed(() => props.args.title),
       imageFormat: computed(() => props.args.imageFormat),
+      svgFilename: computed(() => props.args.svgFilename as string | undefined),
     })
 
     const zoom = useZoomState(() => props.args.zoomIdentifier)

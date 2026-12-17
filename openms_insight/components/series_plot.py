@@ -5,20 +5,9 @@ from typing import Any
 import polars as pl
 
 from ..core.base import BaseComponent
-from ..core.image_format import image_format_args, validate_image_format
-from ..core.measure import (
-    measure_args,
-    validate_measure,
-)
 from ..core.multi_select import match_selection
-from ..core.mz_window import (
-    mz_window_args,
-    validate_window_identifier,
-    validate_window_tolerance,
-)
 from ..core.registry import register_component
 from ..core.x_markers import validate_x_markers, x_marker_args
-from ..core.zoom import validate_zoom_identifier, zoom_args
 from ..preprocessing.filtering import compute_dataframe_hash, filter_and_collect_cached
 
 # Plotly scatter modes, then bars and boxes
@@ -62,6 +51,9 @@ class SeriesPlot(BaseComponent):
     _supports_stepper = True
 
     _component_type: str = "series_plot"
+    _render_features = ("measure", "image_format", "zoom_identifier", "mz_window")
+    #: Markers without a tolerance: the series view draws them, takes no peak
+    _own_render_options = ("x_markers",)
 
     def __init__(
         self,
@@ -323,20 +315,17 @@ class SeriesPlot(BaseComponent):
             highlight_data = highlight_data.lazy()
         self._highlight_data = highlight_data
 
-        # Render-time options, kept out of the cache config (see core/measure.py)
-        self._measure = validate_measure(measure)
+        # Render-time options, kept out of the cache config (see core/render_options.py)
+        self._set_render_options(
+            measure=measure,
+            image_format=image_format,
+            zoom_identifier=zoom_identifier,
+            window_identifier=window_identifier,
+            window_tolerance=window_tolerance,
+        )
 
-        # Render-time option, kept out of the cache config (see core/image_format.py)
-        self._image_format = validate_image_format(image_format, allow_none=True)
-
-        # Render-time option, kept out of the cache config (see core/zoom.py)
-        self._zoom_identifier = validate_zoom_identifier(zoom_identifier)
-
-        # Render-time options, kept out of the cache config (see core/x_markers.py
-        # and core/mz_window.py)
+        # Render-time option, kept out of the cache config (see core/x_markers.py)
         self._x_markers = validate_x_markers(x_markers)
-        self._window_identifier = validate_window_identifier(window_identifier)
-        self._window_tolerance = validate_window_tolerance(window_tolerance)
 
         super().__init__(
             cache_id=cache_id,
@@ -605,11 +594,8 @@ class SeriesPlot(BaseComponent):
             args["svgFilename"] = self._svg_filename
         if self._font:
             args["font"] = self._font
-        args.update(measure_args(self._measure))
-        args.update(image_format_args(self._image_format))
-        args.update(zoom_args(self._zoom_identifier))
+        args.update(self._render_option_args())
         args.update(x_marker_args(self._x_markers, None))
-        args.update(mz_window_args(self._window_identifier, self._window_tolerance))
         if self._view_column:
             args["viewColumn"] = self._view_column
             # Lists keep the order of view_names through JSON

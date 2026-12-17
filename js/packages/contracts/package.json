@@ -1,0 +1,27 @@
+{
+  "name": "@openms-insight/contracts",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The view protocol of OpenMS-Insight: message types and validators shared by the views, the hosts and the Python engine. No UI, no transport, no runtime dependencies.",
+  "license": "BSD-3-Clause",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": ["dist", "src", "fixtures"],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^20.12.12",
+    "typescript": "~5.4.5",
+    "vitest": "^2.1.9"
+  }
+}

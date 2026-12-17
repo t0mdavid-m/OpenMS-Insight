@@ -1,0 +1,9 @@
+{
+  "type": "event",
+  "view": "structure",
+  "nonce": "7f3a",
+  "event": {
+    "kind": "upload",
+    "name": "1abc.pdb"
+  }
+}

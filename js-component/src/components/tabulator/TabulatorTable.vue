@@ -221,7 +221,6 @@
 import { defineComponent, type PropType } from 'vue'
 import FullscreenButton from '@/components/FullscreenButton.vue'
 import { TabulatorFull as Tabulator, type CellComponent, type ColumnDefinition, type Options } from 'tabulator-tables'
-import { Streamlit } from 'streamlit-component-lib'
 import { useStreamlitDataStore } from '@/stores/streamlit-data'
 import { useSelectionStore } from '@/stores/selection'
 import type {
@@ -951,7 +950,7 @@ export default defineComponent({
       // box, and the frame shrank to that and grew back with the rows
       this.rootResizeObserver = new ResizeObserver(() => {
         if (!this.isTableBuilt) return
-        Streamlit.setFrameHeight((this.$el as HTMLElement).offsetHeight)
+        this.$viewHost.setHeight((this.$el as HTMLElement).offsetHeight)
       })
       this.rootResizeObserver.observe(this.$el as HTMLElement)
     }
@@ -1031,7 +1030,7 @@ export default defineComponent({
         }
         this.tabulator.setHeight(height)
         if (this.isServerSidePagination && this.args.height) {
-          Streamlit.setFrameHeight(this.args.height + this.rowFillPixels)
+          this.$viewHost.setHeight(this.args.height + this.rowFillPixels)
         }
       }
     },
@@ -1361,13 +1360,13 @@ export default defineComponent({
           if (this.rowFillPixels > 0) this.applyTableHeight()
           if (this.args.fillRow !== false) this.updateRowFill()
           if (this.args.height && this.isServerSidePagination) {
-            Streamlit.setFrameHeight(this.args.height + this.rowFillPixels)
+            this.$viewHost.setHeight(this.args.height + this.rowFillPixels)
           } else if (!this.isServerSidePagination) {
             // The table's own height: while Tabulator lays out new rows, the
             // document is briefly taller than the table
-            Streamlit.setFrameHeight((this.$el as HTMLElement).offsetHeight)
+            this.$viewHost.setHeight((this.$el as HTMLElement).offsetHeight)
           } else {
-            Streamlit.setFrameHeight()
+            this.$viewHost.setHeight()
           }
           // Force Tabulator to recalculate and render visible rows
           // This fixes issues where virtual rendering doesn't show rows until scroll
@@ -2751,13 +2750,13 @@ export default defineComponent({
         this.$nextTick(() => {
           if (this.args.fillRow !== false) this.updateRowFill()
           if (this.args.height && this.isServerSidePagination) {
-            Streamlit.setFrameHeight(this.args.height + this.rowFillPixels)
+            this.$viewHost.setHeight(this.args.height + this.rowFillPixels)
           } else if (!this.isServerSidePagination) {
             // The table's own height: while Tabulator lays out new rows, the
             // document is briefly taller than the table
-            Streamlit.setFrameHeight((this.$el as HTMLElement).offsetHeight)
+            this.$viewHost.setHeight((this.$el as HTMLElement).offsetHeight)
           } else {
-            Streamlit.setFrameHeight()
+            this.$viewHost.setHeight()
           }
         })
       })

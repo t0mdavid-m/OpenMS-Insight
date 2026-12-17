@@ -1,5 +1,5 @@
 {
-  "name": "streamlit-vue-components",
+  "name": "@openms-insight/views",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -8,6 +8,7 @@
     "build": "run-p type-check \"build-only {@}\" --",
     "preview": "vite preview",
     "build-only": "vite build",
+    "build-lib": "vite build --config vite.lib.config.ts",
     "type-check": "vue-tsc --build --force",
     "lint": "eslint . --ext .vue,.js,.jsx,.cjs,.mjs,.ts,.tsx,.cts,.mts --fix --ignore-path .gitignore",
     "format": "prettier --write src/"
@@ -46,5 +47,15 @@
     "vite": "^5.2.11",
     "vite-plugin-vuetify": "^2.1.3",
     "vue-tsc": "^2.0.19"
-  }
+  },
+  "description": "OpenMS-Insight views: the Streamlit component bundle (dist/) and, for any other page, the <openms-insight-view> custom element and mountView (lib/).",
+  "exports": {
+    ".": {
+      "import": "./lib/openms-insight-views.js"
+    },
+    "./style.css": "./lib/openms-insight-views.css"
+  },
+  "files": [
+    "lib"
+  ]
 }

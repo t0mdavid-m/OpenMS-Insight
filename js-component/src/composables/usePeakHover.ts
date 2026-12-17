@@ -290,10 +290,14 @@ export function usePeakHover() {
     showTip(found.index, found.src)
   }
 
-  /** Show the box for peak `index`, without the mouse (keyboard stepping). */
-  function showIndex(index: number): void {
+  /**
+   * Show the box for peak `index`, without the mouse (keyboard stepping).
+   * `at` picks the source of a plot with several (y below 0: the lower
+   * spectrum of a mirror plot).
+   */
+  function showIndex(index: number, at: PeakHoverAt = {}): void {
     lastEvent = null
-    showTip(index, source({}))
+    showTip(index, source(at))
   }
 
   function showTip(index: number, src: PeakHoverSource): void {
@@ -308,7 +312,7 @@ export function usePeakHover() {
     const [xs, ys] = formatHoverValues(x[index], y[index])
     const lines = [`${xName} ${xs}`, `${yName} ${ys}`]
     const note = extra?.(index)
-    if (note) lines.push(note)
+    if (note) lines.push(...note.split('\n'))
     // Keep the dot inside the plot area for peaks beyond the visible y range
     const plotTop = rect.top - (container?.getBoundingClientRect().top ?? rect.top) + size.t
     const width = container?.clientWidth ?? rect.width

@@ -16,6 +16,18 @@ export type StructureData = {
   source?: string
   // Why the last upload for this entry was rejected
   upload_error?: string
+  // Structures the user can switch between (e.g. a predicted model and
+  // experimental entries); the view offers a selector when there are two or more
+  sources?: StructureSource[]
+  // id of the source shown
+  source_id?: string
+}
+
+export type StructureSource = {
+  id: string
+  label: string
+  // Second line in the selector (method, resolution, residues covered)
+  subtitle?: string
 }
 
 // One residue of the structure, read from its CA atom
@@ -197,6 +209,26 @@ export function bestChainMapping(
   return best
 }
 
+// Every chain that is a copy of the protein: the best chain first, then each
+// other chain that maps as well (a homomer's subunits, symmetry copies of an
+// assembly). A chain counts when it has at least 90 % of the best chain's
+// identical residues and is itself at least 90 % identical where it maps.
+export function identicalCopies(
+  dbSeq: string,
+  chains: Map<string, StructureResidue[]>,
+  best: ChainMapping
+): ChainMapping[] {
+  const copies = [best]
+  chains.forEach((residues, chain) => {
+    if (chain === best.chain) return
+    const mapping = mapChain(dbSeq, chain, residues)
+    if (mapping.identical >= 0.9 * best.identical && mapping.identical >= 0.9 * mapping.mapped) {
+      copies.push(mapping)
+    }
+  })
+  return copies
+}
+
 export type FragmentSites = {
   nTerminal: Set<number>
   cTerminal: Set<number>
@@ -229,7 +261,8 @@ export function fragmentSites(
   const internalEnds = new Set<number>()
   const internalPieces: [number, number][] = []
   const sites = { nTerminal, cTerminal, ionTypes: ionsAt, internalPieces, internalEnds, internalCount: 0 }
-  if (Array.isArray(entry.annotated_fragments)) {
+  // An empty list says nothing was annotated: match masses as without one
+  if (Array.isArray(entry.annotated_fragments) && entry.annotated_fragments.length > 0) {
     // Fragments annotated on the raw spectrum by an external tool
     const internal = new Set<string>()
     entry.annotated_fragments.forEach((f) => {
@@ -312,4 +345,19 @@ export const ION_COLORS: { types: string[]; label: string; color: string }[] = [
 export function ionColor(types: Set<string> | undefined): string | undefined {
   if (types === undefined) return undefined
   return ION_COLORS.find((c) => c.types.some((t) => types.has(t)))?.color
+}
+
+// mmCIF allows a quote inside an unquoted value (atom names such as O5', C1'), but 3Dmol's reader
+// starts a quoted string there and fails; quote such values
+export function quotePrimedValues(cif: string): string {
+  if (!/^(ATOM|HETATM)\s.*\S'/m.test(cif)) return cif
+  return cif
+    .split('\n')
+    .map((line) => {
+      if (!/^(ATOM|HETATM)\s/.test(line) || !line.includes("'")) return line
+      const values = line.split(/(\s+)/)
+      if (values.some((v) => v.startsWith("'") || v.startsWith('"'))) return line
+      return values.map((v) => (v.includes("'") && !v.includes('"') ? `"${v}"` : v)).join('')
+    })
+    .join('\n')
 }
