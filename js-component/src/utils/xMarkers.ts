@@ -12,6 +12,7 @@
  * placed, left to right, so zooming in shows more of them.
  */
 
+import { ICONS, type PlotTool } from '@/utils/plotTools'
 import type Plotly from 'plotly.js-dist-min'
 
 export interface XMarker {
@@ -243,4 +244,28 @@ export function markerDots(
     hoverinfo: 'skip',
     showlegend: false,
   }
+}
+
+/**
+ * The Markers switch of the plot toolbar, for a plot with x markers (none
+ * without): hides the markers and shows them again.
+ */
+export function markerTools(
+  markers: ArrayLike<unknown> | null | undefined,
+  shown: boolean,
+  toggle: () => void,
+): PlotTool[] {
+  if (!markers || markers.length === 0) return []
+  return [
+    {
+      id: 'x-markers',
+      group: 'annotate',
+      icon: ICONS.markers,
+      label: 'Show markers',
+      short: 'Markers',
+      help: shown ? 'hide the marked x positions' : 'show the marked x positions',
+      active: shown,
+      run: toggle,
+    },
+  ]
 }

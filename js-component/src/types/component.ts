@@ -55,6 +55,49 @@ export interface PeakLabelArgs {
 export interface ImageExportArgs {
   /** Format of the download: set_image_format() or the component's image_format. */
   imageFormat?: 'svg' | 'png' | 'jpeg' | 'webp'
+  /** File name (without extension) of the image download; the title if unset. */
+  svgFilename?: string
+}
+
+/**
+ * The tools shared by the stick spectra (LinePlot, MirrorPlot,
+ * DeconvolvedSpectrum). Mirrors core/render_options.py.
+ */
+export interface SpectrumToolArgs {
+  /** Start with the zoom pinned (kept when new data is plotted; composables/usePinZoom.ts). */
+  keepZoom?: boolean
+  /** How many of the most intense peaks in view "Label top peaks" labels (0: no button). */
+  topPeakLabels?: number
+  /** Start with the top peak labels shown. */
+  showTopPeakLabels?: boolean
+}
+
+/**
+ * Labelled vertical markers at x positions (core/x_markers.py, utils/xMarkers.ts).
+ */
+export interface XMarkerArgs {
+  /** Labelled x markers sorted by x (x_markers). */
+  xMarkers?: Array<{ x: number; label: string; color?: string }> | null
+  /** Distance within which a marker takes a peak (x_marker_tolerance). */
+  xMarkerTolerance?: number | null
+}
+
+/**
+ * A shaded m/z window from the shared state (core/mz_window.py, utils/mzWindow.ts).
+ */
+export interface MzWindowArgs {
+  /** State identifier of an x window to shade (a centre or [low, high]). */
+  windowIdentifier?: string
+  /** Half-width of the band around a stored centre. */
+  windowTolerance?: number
+}
+
+/**
+ * The copy-USI button (core/usi.py, utils/usi.ts).
+ */
+export interface UsiArgs {
+  /** Universal Spectrum Identifier of the shown spectrum; {identifier} placeholders read the state. */
+  usi?: string
 }
 
 /**
@@ -184,7 +227,11 @@ export interface LinePlotComponentArgs
   extends BaseComponentArgs,
     MeasureArgs,
     PeakLabelArgs,
-    ImageExportArgs {
+    ImageExportArgs,
+    SpectrumToolArgs,
+    XMarkerArgs,
+    MzWindowArgs,
+    UsiArgs {
   componentType: 'PlotlyLineplotUnified' | 'PlotlyLineplot'
   title: string
   xLabel?: string
@@ -197,16 +244,7 @@ export interface LinePlotComponentArgs
   highlightColumn?: string // Column name for highlight mask (boolean)
   annotationColumn?: string // Column name for annotation text
   height?: number // Component height in pixels
-  keepZoom?: boolean // Start with the zoom pinned (kept when new data is plotted)
   relativeIntensity?: boolean // Start with intensities as % of the highest peak (Relative button)
-  topPeakLabels?: number // How many of the most intense peaks in view the "Label top peaks" button labels (0: no button)
-  showTopPeakLabels?: boolean // Start with the top peak labels shown
-  windowIdentifier?: string // State identifier of an x window to shade (a centre or [low, high])
-  windowTolerance?: number // Half-width of the band around a stored centre
-  windowToleranceUnit?: 'Da' | 'ppm' | 'm/z'
-  usi?: string // Universal Spectrum Identifier of the shown spectrum; {identifier} placeholders read the state
-  xMarkers?: Array<{ x: number; label: string; color?: string }> | null // Labelled x markers sorted by x (x_markers)
-  xMarkerTolerance?: number | null // Distance within which a marker takes a peak (x_marker_tolerance)
 }
 
 export interface LinePlotStyling {
@@ -244,7 +282,6 @@ export interface HeatmapComponentArgs extends BaseComponentArgs, MeasureArgs, Im
   /** Label of the height axis in 3D (default: the intensity label) */
   zLabel?: string
   title?: string
-  svgFilename?: string
   scrollZoom?: boolean
   xColumn: string
   yColumn: string
@@ -407,6 +444,10 @@ export interface DendrogramData {
 export interface ClusteredHeatmapComponentArgs extends BaseComponentArgs, ImageExportArgs {
   componentType: 'PlotlyClusteredHeatmap'
   idCol: string
+  /** Column of the sample metadata naming the columns (a click can select a column). */
+  sampleIdField?: string
+  /** Click selection: identifier -> idCol (the row) or sampleIdField (the column). */
+  interactivity?: InteractivityMapping
   /** Row labels (e.g. protein names), in clustered/rendered order. */
   rowLabels: string[]
   /** Column labels (e.g. sample names), in clustered/rendered order. */
@@ -451,11 +492,13 @@ export interface MirrorPlotComponentArgs
   extends BaseComponentArgs,
     MeasureArgs,
     PeakLabelArgs,
-    ImageExportArgs {
+    ImageExportArgs,
+    SpectrumToolArgs,
+    XMarkerArgs,
+    MzWindowArgs,
+    UsiArgs {
   componentType: 'PlotlyMirrorPlot'
   title?: string
-  /** File name (without extension) of the image download. */
-  svgFilename?: string
   /** Label shown inside the top half of the figure. */
   titleTop?: string
   /** Label shown inside the bottom half of the figure. */
@@ -470,12 +513,6 @@ export interface MirrorPlotComponentArgs
   styling?: MirrorPlotStyling
   config?: Record<string, unknown>
   height?: number
-  /** Start with the zoom pinned (the pin button in the plot toolbar toggles it). */
-  keepZoom?: boolean
-  windowIdentifier?: string // State identifier of an x window to shade (a centre or [low, high])
-  windowTolerance?: number // Half-width of the band around a stored centre
-  windowToleranceUnit?: 'Da' | 'ppm' | 'm/z'
-  usi?: string // Universal Spectrum Identifier of the shown spectrum; {identifier} placeholders read the state
 }
 
 export interface MirrorPlotStyling {
@@ -513,7 +550,6 @@ export interface SeriesPlotComponentArgs extends BaseComponentArgs, MeasureArgs,
   hoverColumn?: string | null
   /** Column whose value in the first shown row is added to the title */
   subtitleColumn?: string | null
-  svgFilename?: string
   interactivity?: InteractivityMapping
   height?: number
   /** Column splitting the rows into views, one shown at a time */
@@ -571,15 +607,19 @@ export interface Plot3DComponentArgs extends BaseComponentArgs, ImageExportArgs 
   /** Point the camera looks at */
   cameraCenter?: { x: number; y: number; z: number } | null
   showLegend?: boolean
-  svgFilename?: string
   height?: number
 }
 
 /**
  * Deconvolved spectrum component arguments.
  */
-export interface DeconvolvedSpectrumComponentArgs extends BaseComponentArgs, MeasureArgs, ImageExportArgs {
-  keepZoom?: boolean // Start with the zoom pinned (kept when new data is plotted)
+export interface DeconvolvedSpectrumComponentArgs
+  extends BaseComponentArgs,
+    MeasureArgs,
+    PeakLabelArgs,
+    ImageExportArgs,
+    SpectrumToolArgs,
+    XMarkerArgs {
   componentType: 'PlotlyDeconvolvedSpectrum'
   view: 'deconvolved' | 'annotated' | 'ladder'
   title: string
@@ -601,7 +641,6 @@ export interface DeconvolvedSpectrumComponentArgs extends BaseComponentArgs, Mea
     annotationColors?: Record<string, string>
   }
   config?: { xPosScalingFactor?: number; xPosScalingThreshold?: number }
-  svgFilename?: string
   /** Sequence tag drawn in the ladder view */
   ladder?: {
     masses: number[]
@@ -623,11 +662,38 @@ export interface DeconvolvedSpectrumComponentArgs extends BaseComponentArgs, Mea
   } | null
   /** Isolation window shaded in the m/z views */
   isolationWindow?: { lower: number; upper: number; target?: number } | null
+  /** Groups of raw peaks coloured and labelled in the m/z views (set_peak_groups) */
+  peakGroups?: PeakGroup[] | null
+  /** Swatches drawn above the plot, one per colour the peak groups use */
+  peakGroupLegend?: { label: string; color: string }[] | null
+  /** Selection identifier a click on a peak group sets to the group's id */
+  peakGroupIdentifier?: string | null
+  /** Colour of the selected group in place of its own; the others are then not dimmed */
+  peakGroupSelectedColor?: string | null
   /** Identifier a ProteinSequenceView writes its matched fragment ions to */
   fragmentMatchesIdentifier?: string | null
   /** Data column whose value tells this spectrum apart (FragmentMatches.spectrum) */
   spectrumKeyColumn?: string | null
   height?: number
+}
+
+/** Raw peaks that belong together (the charge states of one mass), drawn in one colour. */
+export interface PeakGroup {
+  /** m/z of the peaks; each is matched to the nearest drawn peak within 10 ppm */
+  mzs: number[]
+  /** Charge of each peak, written above it */
+  charges?: number[] | null
+  /** Text above the tallest peak of the group */
+  label: string
+  color: string
+  /** Read-out of the group's peaks */
+  hover?: string | null
+  /** Picture (an image URL, a data: URI too) above the label */
+  image?: string | null
+  /** Peak that carries the label and picture while in view, else the tallest */
+  anchorMz?: number | null
+  /** Value a click on the group writes to peakGroupIdentifier */
+  id?: string | number | null
 }
 
 /** A fragment ion matched by a ProteinSequenceView, for spectra to mark. */
@@ -670,6 +736,8 @@ export interface FragmentMatches {
 export interface ProteinStructureViewComponentArgs extends BaseComponentArgs, ImageExportArgs {
   componentType: 'ProteinStructureView'
   title?: string
+  /** Grow the viewer to end with the tallest column of the row (default true) */
+  fillRow?: boolean
   /** Identifier holding the selected residue (0-based position in the sequence) */
   aaIdentifier?: string | null
   /** Fragment ion types (or fragmentation method) and tolerance to match with */
@@ -712,6 +780,8 @@ export interface ProteinSequenceViewComponentArgs extends BaseComponentArgs, Ima
   uniprotLookup?: boolean
   /** Identifier holding the shown proteoform as ProForma, both ways */
   proformaIdentifier?: string | null
+  /** 'pyopenms' when the Python side reads the app's ProForma (ProForma 2.0) */
+  proformaReader?: string | null
   /** Isotope errors tried when matching (shows the setting); null: hidden, exact matches only */
   isotopeErrors?: number | null
   /** Offer proton loss/addition only with c/z or radical series selected */
@@ -735,7 +805,6 @@ export interface ProteinSequenceViewComponentArgs extends BaseComponentArgs, Ima
   settings?: FragmentSettings | null
   /** Sequence tag to mark (0-based residues) */
   tag?: { startPos: number; endPos: number } | null
-  svgFilename?: string
   /** Colour of the dialog buttons (default: the theme's primary colour) */
   accentColor?: string | null
   /** Heading of an entry's mass summary (default 'Identification') */
@@ -748,6 +817,18 @@ export interface ProteinSequenceViewComponentArgs extends BaseComponentArgs, Ima
 /**
  * Union type for all component arguments.
  */
+/**
+ * OligomerTable component arguments.
+ */
+export interface OligomerTableComponentArgs extends BaseComponentArgs {
+  componentType: 'OligomerTable'
+  title?: string | null
+  settingsLabel?: string | null
+  /** Grow to end with the tallest column of the row (default true) */
+  fillRow?: boolean
+  actions?: boolean
+}
+
 export type ComponentArgs =
   | TableComponentArgs
   | LinePlotComponentArgs
@@ -762,6 +843,7 @@ export type ComponentArgs =
   | DeconvolvedSpectrumComponentArgs
   | ProteinSequenceViewComponentArgs
   | ProteinStructureViewComponentArgs
+  | OligomerTableComponentArgs
 
 /**
  * Component layout entry.

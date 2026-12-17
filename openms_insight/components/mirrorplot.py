@@ -6,25 +6,11 @@ from typing import TYPE_CHECKING, Any, Literal, Optional
 import polars as pl
 
 from ..core.base import BaseComponent
-from ..core.image_format import image_format_args, validate_image_format
-from ..core.keep_zoom import keep_zoom_args, validate_keep_zoom
-from ..core.measure import (
-    DEFAULT_MEASURE_TOLERANCE,
-    measure_args,
-    validate_measure,
-    validate_measure_residues,
-    validate_measure_tolerance,
-)
+from ..core.measure import DEFAULT_MEASURE_TOLERANCE
 from ..core.mz_window import (
     DEFAULT_WINDOW_TOLERANCE,
-    mz_window_args,
-    validate_window_identifier,
-    validate_window_tolerance,
 )
-from ..core.peak_labels import peak_label_args, validate_peak_labels
 from ..core.registry import register_component
-from ..core.usi import usi_args, validate_usi
-from ..core.zoom import validate_zoom_identifier, zoom_args
 from ..preprocessing.filtering import filter_and_collect_cached
 
 
@@ -57,6 +43,18 @@ class MirrorPlot(BaseComponent):
     _supports_stepper = True
 
     _component_type: str = "mirrorplot"
+    _render_features = (
+        "measure",
+        "measure_residues",
+        "peak_labels",
+        "image_format",
+        "keep_zoom",
+        "top_peak_labels",
+        "zoom_identifier",
+        "x_markers",
+        "mz_window",
+        "usi",
+    )
 
     def __init__(
         self,
@@ -95,7 +93,11 @@ class MirrorPlot(BaseComponent):
         config: dict[str, Any] | None = None,
         image_format: str | None = None,
         keep_zoom: bool = False,
+        top_peak_labels: int = 10,
+        show_top_peak_labels: bool = False,
         zoom_identifier: str | None = None,
+        x_markers: dict[str, float] | list[dict[str, Any]] | None = None,
+        x_marker_tolerance: float | None = None,
         window_identifier: str | None = None,
         window_tolerance: float | str = DEFAULT_WINDOW_TOLERANCE,
         usi: str | None = None,
@@ -185,11 +187,28 @@ class MirrorPlot(BaseComponent):
                 gets new data, e.g. when another spectrum is selected; unpinned,
                 each new spectrum is shown in full. Double-click still resets
                 the zoom. Render-time only: not part of the cache.
+            top_peak_labels: How many of the most intense peaks in view the
+                "Label top peaks" button in the mode bar labels with their
+                value, on each side (default 10 per side, at most 200; 0 removes
+                the button). The lower side's labels go below its sticks. The
+                labels are placed again on every zoom, leaving out any that
+                would overlap. Render-time only: not part of the cache.
+            show_top_peak_labels: Start with those labels shown (default
+                False). Render-time only: not part of the cache.
             zoom_identifier: State identifier the plot keeps its zoom under,
                 ``{"x": [lo, hi], "y": [lo, hi]}`` (default None: the zoom stays
                 in the browser). The plot reports its ranges there after a zoom
                 or pan and zooms to a value set there, e.g. by a saved view.
                 Render-time only: not part of the cache.
+            x_markers: Positions on the x axis to mark across both spectra,
+                as ``{label: x}`` or a list of ``{'x', 'label', 'color'}``
+                dicts (default None). Each gets a dotted guide in its own
+                colour and its label; a Markers button hides them. Render-time
+                only: not part of the cache.
+            x_marker_tolerance: With a number (x units), a marker's label
+                sits above the most intense peak of the top spectrum within it
+                (default None: guides only). Render-time only: not part of the
+                cache.
             window_identifier: State identifier of an x window to shade over
                 both spectra, e.g. the m/z window of an XIC shown elsewhere
                 (default None). The value there is a centre (widened by
@@ -229,11 +248,24 @@ class MirrorPlot(BaseComponent):
         self._x_label = x_label or x_column
         self._y_label = y_label or y_column
         self._svg_filename = svg_filename
-        # Render-time options, kept out of the cache config (see core/measure.py)
-        self._measure = validate_measure(measure)
-        self._measure_tolerance = validate_measure_tolerance(measure_tolerance)
-        self._measure_residues = validate_measure_residues(measure_residues)
-        self._peak_labels = validate_peak_labels(peak_labels)
+
+        # Render-time options, kept out of the cache config (see core/render_options.py)
+        self._set_render_options(
+            measure=measure,
+            measure_tolerance=measure_tolerance,
+            measure_residues=measure_residues,
+            peak_labels=peak_labels,
+            image_format=image_format,
+            keep_zoom=keep_zoom,
+            top_peak_labels=top_peak_labels,
+            show_top_peak_labels=show_top_peak_labels,
+            zoom_identifier=zoom_identifier,
+            x_markers=x_markers,
+            x_marker_tolerance=x_marker_tolerance,
+            window_identifier=window_identifier,
+            window_tolerance=window_tolerance,
+            usi=usi,
+        )
         self._styling = styling or {}
         self._plot_config = config or {}
 
@@ -249,22 +281,6 @@ class MirrorPlot(BaseComponent):
             **self._filter_defaults_top,
             **self._filter_defaults_bottom,
         }
-
-        # Render-time option, kept out of the cache config (see core/image_format.py)
-        self._image_format = validate_image_format(image_format, allow_none=True)
-
-        # Render-time option, kept out of the cache config (see core/keep_zoom.py)
-        self._keep_zoom = validate_keep_zoom(keep_zoom)
-
-        # Render-time option, kept out of the cache config (see core/zoom.py)
-        self._zoom_identifier = validate_zoom_identifier(zoom_identifier)
-
-        # Render-time options, kept out of the cache config (see core/mz_window.py)
-        self._window_identifier = validate_window_identifier(window_identifier)
-        self._window_tolerance = validate_window_tolerance(window_tolerance)
-
-        # Render-time option, kept out of the cache config (see core/usi.py)
-        self._usi = validate_usi(usi)
 
         super().__init__(
             cache_id=cache_id,
@@ -669,21 +685,13 @@ class MirrorPlot(BaseComponent):
         }
         if self._svg_filename:
             args["svgFilename"] = self._svg_filename
-        args.update(
-            measure_args(self._measure, self._measure_tolerance, self._measure_residues)
-        )
-        args.update(peak_label_args(self._peak_labels))
+        args.update(self._render_option_args())
         # Defensive: inject any unrecognised user **kwargs forwarded via super().__init__
         # without overwriting explicitly set args. All current MirrorPlot kwargs are
         # already covered above, so this loop is a no-op for normal usage.
         for key, val in self._config.items():
             if key not in args:
                 args[key] = val
-        args.update(image_format_args(self._image_format))
-        args.update(zoom_args(self._zoom_identifier))
-        args.update(mz_window_args(self._window_identifier, self._window_tolerance))
-        args.update(usi_args(self._usi))
-        args.update(keep_zoom_args(self._keep_zoom))
         return args
 
     def set_top_dynamic_annotations(

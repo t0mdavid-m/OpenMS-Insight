@@ -1,0 +1,37 @@
+{
+  "type": "render",
+  "view": "psm_table",
+  "args": {
+    "component": "TabulatorTable",
+    "interactivity": {
+      "psm": "psm_id"
+    },
+    "filters": {}
+  },
+  "selection": {
+    "session": "s-1",
+    "revision": 3,
+    "values": {
+      "spectrum": 5
+    }
+  },
+  "data": {
+    "hash": "cd34",
+    "tables": {
+      "tableData": {
+        "arrow": "QVJST1cx"
+      }
+    },
+    "delta": {
+      "base": "ab12",
+      "tables": [
+        "tableData"
+      ]
+    },
+    "pagination": {
+      "page": 2,
+      "pageSize": 100,
+      "totalRows": 5321
+    }
+  }
+}

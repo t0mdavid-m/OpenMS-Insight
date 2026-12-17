@@ -1,0 +1,8 @@
+{
+  "type": "select",
+  "view": "psm_table",
+  "base": 3,
+  "changes": {
+    "psm": 17
+  }
+}
