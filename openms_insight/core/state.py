@@ -7,6 +7,8 @@ from typing import Any, Optional
 
 import numpy as np
 
+from .session import SessionStore, get_session_store
+
 # Debug logging for state sync issues
 _DEBUG_STATE_SYNC = os.environ.get("SVC_DEBUG_STATE", "").lower() == "true"
 _logger = logging.getLogger(__name__)
@@ -54,7 +56,8 @@ class StateManager:
     Features:
         - Counter-based conflict resolution to handle concurrent updates
         - Session ID for multi-tab/session safety
-        - Streamlit session_state integration
+        - Kept in the current session store (``st.session_state`` under
+          Streamlit, see ``core.session``)
         - Support for arbitrary selection identifiers
 
     The StateManager maintains a dict of selections keyed by identifier names.
@@ -62,16 +65,25 @@ class StateManager:
     will see the new value on the next render.
     """
 
-    def __init__(self, session_key: str = "svc_state"):
+    def __init__(
+        self, session_key: str = "svc_state", store: SessionStore | None = None
+    ):
         """
         Initialize the StateManager.
 
         Args:
-            session_key: Key to use in Streamlit session_state for storing
-                state. Use different keys for independent component groups.
+            session_key: Key under which the state is kept in the session
+                store. Use different keys for independent component groups.
+            store: The session store to keep the state in. By default the
+                current one (``core.session.get_session_store``), looked up
+                on every access.
         """
         self._session_key = session_key
+        self._store = store
         self._ensure_session_state()
+
+    def _session(self) -> SessionStore:
+        return self._store if self._store is not None else get_session_store()
 
     def _is_pagination_identifier(self, identifier: str) -> bool:
         """Check if identifier is for pagination state (ends with '_page')."""
@@ -79,17 +91,16 @@ class StateManager:
 
     def _ensure_session_state(self) -> None:
         """Ensure session state is initialized."""
-        import streamlit as st
-
-        if self._session_key not in st.session_state:
-            st.session_state[self._session_key] = {
+        session = self._session()
+        if self._session_key not in session:
+            session[self._session_key] = {
                 "selection_counter": 0,
                 "pagination_counter": 0,
                 "id": float(np.random.random()),
                 "selections": {},
             }
         # Migration: add new counter keys if missing (backwards compat)
-        state = st.session_state[self._session_key]
+        state = session[self._session_key]
         if "selection_counter" not in state:
             # Migrate from legacy single counter
             legacy_counter = state.get("counter", 0)
@@ -98,11 +109,9 @@ class StateManager:
 
     @property
     def _state(self) -> dict[str, Any]:
-        """Get the internal state dict from session_state."""
-        import streamlit as st
-
+        """Get the internal state dict from the session store."""
         self._ensure_session_state()
-        return st.session_state[self._session_key]
+        return self._session()[self._session_key]
 
     @property
     def session_id(self) -> float:
