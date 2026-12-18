@@ -237,7 +237,7 @@ export default defineComponent({
       if (this.multiSelectEnabled) tools.push(clearSelectionTool(() => this.clearMultiSelect(), this.selectedCount))
       if (!in3d) tools.push(...this.measure.tools())
       tools.push(...this.layers.tool(this.layerList))
-      if (!this.isCategoricalMode) {
+      if (!this.isCategoricalMode && !this.isPointColorMode) {
         tools.push(this.colorTool)
         tools.push({
           id: 'colorbar',
@@ -542,7 +542,7 @@ export default defineComponent({
     },
 
     showLegendBar(): boolean {
-      return !this.isCategoricalMode && this.effectiveColorbarVisible
+      return !this.isCategoricalMode && !this.isPointColorMode && this.effectiveColorbarVisible
     },
 
     legendItems(): ColorbarLegendItem[] {
@@ -753,6 +753,18 @@ export default defineComponent({
       return !!this.args.categoryColumn
     },
 
+    /** Each point drawn in the CSS color of its row (args.pointColorColumn), not from the colorscale. */
+    isPointColorMode(): boolean {
+      return !this.isCategoricalMode && !!this.args.pointColorColumn
+    },
+
+    /** The CSS color of each point in point color mode. */
+    pointColors(): string[] {
+      const col = this.args.pointColorColumn
+      if (!this.isPointColorMode || !this.isDataReady || !col) return []
+      return this.heatmapData.map((row) => String(row[col] ?? 'rgba(0,0,0,0)'))
+    },
+
     /**
      * Get category values from data (when in categorical mode).
      */
@@ -905,14 +917,19 @@ export default defineComponent({
           x: shown.map((i) => x[i]),
           y: shown.map((i) => y[i]),
           mode: 'markers',
-          marker: {
-            color: shown.map((i) => colors[i]),
-            colorscale: this.colorStops,
-            cmin,
-            cmax,
-            showscale: false,
-            opacity: this.baseOpacity,
-          },
+          marker: this.isPointColorMode
+            ? {
+                color: shown.map((i) => this.pointColors[i]),
+                opacity: this.baseOpacity,
+              }
+            : {
+                color: shown.map((i) => colors[i]),
+                colorscale: this.colorStops,
+                cmin,
+                cmax,
+                showscale: false,
+                opacity: this.baseOpacity,
+              },
           hovertext: shown.map((i) => texts[i]),
           // The read-out is PeakHoverTip (hoverinfo 'none' still fires hover and click)
           hoverinfo: 'none',

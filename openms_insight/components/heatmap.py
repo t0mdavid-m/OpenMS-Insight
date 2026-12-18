@@ -155,6 +155,7 @@ class Heatmap(BaseComponent):
         image_format: str | None = None,
         color_columns: dict[str, str] | None = None,
         layer_column: str | None = None,
+        point_color_column: str | None = None,
         colorbar_editor: bool = True,
         stepper: str | None = None,
         stable_bins: bool = True,
@@ -274,6 +275,14 @@ class Heatmap(BaseComponent):
                 precursors). In categorical mode the categories are the layers
                 unless this names another column. One layer always stays shown.
                 Render-time only: not part of the cache.
+            point_color_column: Column holding a CSS color per point (e.g.
+                ``'#ff3c3c'`` or ``'rgb(255, 60, 60)'``). Each point is drawn
+                in its own color instead of from the colorscale, so a color
+                mixed from several values (an overlay of channels) can be
+                shown; the colorbar and the "Color" button are left out. The
+                intensity column still decides which points downsampling keeps
+                and the read-out on hover. Ignored in categorical mode.
+                Render-time only: not part of the cache.
             colorbar_editor: The colorbar, drawn below the plot, opens an
                 editor on click: one, two or three colors, presets, reverse and
                 reset (default True; False keeps ``colorscale``).
@@ -343,6 +352,7 @@ class Heatmap(BaseComponent):
             )
         self._color_columns: dict[str, str] = dict(color_columns or {})
         self._layer_column = layer_column
+        self._point_color_column = point_color_column
         self._colorbar_editor = bool(colorbar_editor)
         _check_columns_exist(
             data,
@@ -350,6 +360,11 @@ class Heatmap(BaseComponent):
             {
                 **{f"color_columns[{k!r}]": v for k, v in self._color_columns.items()},
                 **({"layer_column": layer_column} if layer_column else {}),
+                **(
+                    {"point_color_column": point_color_column}
+                    if point_color_column
+                    else {}
+                ),
             },
         )
 
@@ -375,6 +390,14 @@ class Heatmap(BaseComponent):
             x_label=x_label,
             y_label=y_label,
             colorscale=colorscale,
+            # Options of the cache config: without them a cache built in the
+            # preprocessing subprocess (data_path) is built with the defaults,
+            # records another config hash and is rebuilt on every call
+            reversescale=reversescale,
+            log_scale=log_scale,
+            low_values_on_top=low_values_on_top,
+            intensity_label=intensity_label,
+            stable_bins=stable_bins,
             use_simple_downsample=use_simple_downsample,
             use_streaming=use_streaming,
             categorical_filters=categorical_filters,
@@ -1382,7 +1405,11 @@ class Heatmap(BaseComponent):
                     columns_to_select.append(col)
         if self._hover_column and self._hover_column not in columns_to_select:
             columns_to_select.append(self._hover_column)
-        for col in [*self._color_columns.values(), self._layer_column]:
+        for col in [
+            *self._color_columns.values(),
+            self._layer_column,
+            self._point_color_column,
+        ]:
             if col and col not in columns_to_select:
                 columns_to_select.append(col)
 
@@ -1676,6 +1703,8 @@ class Heatmap(BaseComponent):
             args["colorColumns"] = self._color_columns
         if self._layer_column:
             args["layerColumn"] = self._layer_column
+        if self._point_color_column:
+            args["pointColorColumn"] = self._point_color_column
         if not self._colorbar_editor:
             args["colorbarEditor"] = False
 

@@ -378,6 +378,50 @@ class TestDataPathReuse:
 
         assert spawned["n"] == 0
 
+    def test_heatmap_options_reach_the_child(
+        self, mock_streamlit, temp_cache_dir, sample_heatmap_data, monkeypatch
+    ):
+        """A Heatmap built from a file keeps its scale and label options, so its
+        cache records them and a second construction reuses it."""
+        data_path = temp_cache_dir / "points.parquet"
+        sample_heatmap_data.collect().write_parquet(data_path)
+
+        def build():
+            return Heatmap(
+                cache_id="options",
+                data_path=str(data_path),
+                cache_path=str(temp_cache_dir),
+                x_column="retention_time",
+                y_column="mz",
+                intensity_column="intensity",
+                log_scale=False,
+                reversescale=True,
+                low_values_on_top=True,
+                intensity_label="Counts",
+                stable_bins=False,
+            )
+
+        first = build()
+        config = _manifest(temp_cache_dir, "options")["config"]
+        assert config["log_scale"] is False
+        assert config["low_values_on_top"] is True
+        assert config["intensity_label"] == "Counts"
+        assert config["stable_bins"] is False
+        assert first._log_scale is False
+
+        spawned = {"n": 0}
+        import openms_insight.core.subprocess_preprocess as sp
+
+        original = sp.preprocess_component
+
+        def counting(*args, **kwargs):
+            spawned["n"] += 1
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(sp, "preprocess_component", counting)
+        build()
+        assert spawned["n"] == 0
+
     def test_regenerate_cache_reaches_the_child(
         self, mock_streamlit, temp_cache_dir, sample_table_data, monkeypatch
     ):
