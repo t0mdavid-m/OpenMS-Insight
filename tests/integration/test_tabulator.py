@@ -26,6 +26,7 @@ from unittest.mock import Mock, patch
 import pandas as pd
 import polars as pl
 import pytest
+from view_values import from_state, selection
 
 from openms_insight import Table
 from openms_insight.core.state import StateManager
@@ -96,7 +97,7 @@ def create_vue_response(
     if vue_data_hash is not None:
         result["_vueDataHash"] = vue_data_hash
 
-    return result
+    return from_state(result)
 
 
 @pytest.fixture
@@ -1252,7 +1253,7 @@ class TestTableInitialSelection:
         captured_state = {}
 
         def capture_vue_call(**kwargs):
-            captured_state.update(kwargs.get("selection_store", {}))
+            captured_state.update(selection(kwargs))
             return create_vue_response(
                 page=1,
                 page_size=50,

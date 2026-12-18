@@ -721,10 +721,9 @@ export default defineComponent({
       })
     },
     // Watch for height changes in args
+    // (full screen gives the table the window's height): its height limits too
     'args.height'(newHeight: number | undefined) {
-      if (this.tabulator && newHeight) {
-        this.tabulator.setHeight(Math.max(this.tableMaxHeight(), 50))
-      }
+      if (this.tabulator && newHeight) this.applyTableHeight()
     },
     // The chip row takes room from the rows of a table of fixed height
     'activeFilterChips.length'(count: number, previous: number) {

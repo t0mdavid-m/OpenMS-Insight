@@ -35,6 +35,23 @@ import InsightLoader from './components/common/InsightLoader.vue'
 
 // Height of the view with its data, measured; sent along with the next state
 let reportedFrameHeight = 0
+// Full screen: smallest height a view is given, and adjustments before giving up
+const MIN_FIT_HEIGHT = 100
+const MAX_FIT_TRIES = 6
+
+/** Height of everything a (scrolling) element shows, its last margin included. */
+function contentHeight(root: HTMLElement): number {
+  const top = root.getBoundingClientRect().top - root.scrollTop
+  let bottom = 0
+  for (const child of Array.from(root.children) as HTMLElement[]) {
+    const rect = child.getBoundingClientRect()
+    if (rect.height === 0 && rect.width === 0) continue
+    const style = getComputedStyle(child)
+    if (style.position === 'absolute' || style.position === 'fixed') continue
+    bottom = Math.max(bottom, rect.bottom + (parseFloat(style.marginBottom) || 0) - top)
+  }
+  return Math.ceil(bottom)
+}
 // Each view is its own chunk, so a page with several views does not load and
 // run Plotly in every table's frame. While a chunk loads the view shows the loader.
 const view = (loader: () => Promise<{ default: Component }>) =>
@@ -316,6 +333,16 @@ export default defineComponent({
     return {
       resizeObserver: undefined as ResizeObserver | undefined,
       stopRenders: undefined as (() => void) | undefined,
+      /**
+       * In full screen, pixels added to (or taken from) the first guess of the
+       * view's height so that the view, with its toolbars, titles and legends,
+       * ends at the bottom of the window. Measured, since only the view knows
+       * how much it draws around the height it is given.
+       */
+      fitOffset: 0,
+      fitTries: 0,
+      fitTimer: undefined as number | undefined,
+      fitObserver: undefined as ResizeObserver | undefined,
     }
   },
   computed: {
@@ -335,10 +362,12 @@ export default defineComponent({
     shownArgs(): ComponentArgs | undefined {
       const args = this.componentArgs
       if (!args || !this.fullscreen) return args
-      const height = this.screenHeight - 16
+      const height = Math.max(MIN_FIT_HEIGHT, this.screenHeight - 16 + this.fitOffset)
       const sized: Record<string, unknown> = { ...args, height }
       // The structure viewer sizes its canvas apart from its controls
-      if ('viewerHeight' in args || args.componentType === 'ProteinStructureView') sized.viewerHeight = height - 160
+      if ('viewerHeight' in args || args.componentType === 'ProteinStructureView') {
+        sized.viewerHeight = Math.max(MIN_FIT_HEIGHT, this.screenHeight - 176 + this.fitOffset)
+      }
       return sized as unknown as ComponentArgs
     },
     /** In full screen the view sits on the app's background and scrolls if taller. */
@@ -398,6 +427,17 @@ export default defineComponent({
     },
   },
   watch: {
+    // A new window size or a view that just went full screen: fit the view again
+    fullscreen(on: boolean) {
+      if (on) this.refit()
+      else this.stopFit()
+    },
+    screenHeight() {
+      if (this.fullscreen) this.refit()
+    },
+    'streamlitDataStore.hash'() {
+      if (this.fullscreen) this.refit()
+    },
     // Plots keep the height they were drawn with until they redraw: resize them now
     'shownArgs.height'(height: number | undefined, previous: number | undefined) {
       if (typeof height === 'number' && typeof previous === 'number' && height !== previous) {
@@ -431,8 +471,10 @@ export default defineComponent({
       },
       { immediate: true }
     )
+    if (this.fullscreen) this.refit()
   },
   unmounted() {
+    this.stopFit()
     this.stopRenders?.()
     if (this.resizeObserver) {
       this.resizeObserver.disconnect()
@@ -442,6 +484,59 @@ export default defineComponent({
   // This was redundant - height is now set explicitly by components
   // and via the watch on allDataForDrawing.height
   methods: {
+    /** Fit the view to the window from scratch (its size or data changed). */
+    refit(): void {
+      this.fitTries = 0
+      this.scheduleFit()
+    },
+    scheduleFit(): void {
+      if (this.fitTimer !== undefined) return
+      // Once the view has drawn at its new height (the frame after next)
+      this.fitTimer = requestAnimationFrame(() => {
+        this.fitTimer = requestAnimationFrame(() => {
+          this.fitTimer = undefined
+          this.fitToScreen()
+        })
+      })
+    },
+    stopFit(): void {
+      if (this.fitTimer !== undefined) cancelAnimationFrame(this.fitTimer)
+      this.fitTimer = undefined
+      this.fitObserver?.disconnect()
+      this.fitObserver = undefined
+    },
+    /**
+     * Full screen: change the view's height by what it draws past the bottom of
+     * the window (or short of it). The view's parts around its plot, canvas or
+     * table keep their size, so this settles in one or two steps; a view that
+     * draws the same whatever height it gets stops after a few.
+     */
+    fitToScreen(): void {
+      if (!this.fullscreen) return
+      const root = this.$el as HTMLElement | null
+      if (!root || root.nodeType !== Node.ELEMENT_NODE) return
+      this.observeFit(root)
+      const content = contentHeight(root)
+      if (content <= 0) return
+      const overflow = content - root.clientHeight
+      if (Math.abs(overflow) <= 1) {
+        // Fitted: a later change of the view (a legend, a wrapped toolbar) fits again
+        this.fitTries = 0
+        return
+      }
+      if (this.fitTries >= MAX_FIT_TRIES) return
+      const height = this.screenHeight - 16 + this.fitOffset
+      // Already as small as a view gets: it scrolls
+      if (overflow > 0 && height <= MIN_FIT_HEIGHT) return
+      this.fitTries++
+      this.fitOffset -= overflow
+    },
+    /** Fit again whenever a part of the view changes size. */
+    observeFit(root: HTMLElement): void {
+      if (!this.fitObserver) this.fitObserver = new ResizeObserver(() => this.scheduleFit())
+      this.fitObserver.disconnect()
+      for (const child of Array.from(root.children)) this.fitObserver.observe(child)
+    },
     /**
      * Give the frame the view's height, once the view has drawn.
      *

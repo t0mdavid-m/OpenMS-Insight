@@ -8,9 +8,12 @@
  */
 import type Plotly from 'plotly.js-dist-min'
 
+import { fitMarginsIn } from './compactMargins'
+
 let current: typeof Plotly | null = null
 
 export function setPlotly(plotly: typeof Plotly): void {
+  fitMarginsIn(plotly)
   current = plotly
 }
 

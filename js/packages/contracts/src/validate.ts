@@ -100,11 +100,12 @@ function viewArgs(value: unknown, path: string): void {
 function viewData(value: unknown, path: string): void {
   const o = obj(value, path)
   if ('status' in o) {
-    fields(o, path, ['status'], ['hash'])
+    fields(o, path, ['status'], ['hash', 'values'])
     if (!(DATA_STATUSES as readonly unknown[]).includes(o.status)) {
       throw new ProtocolError(`${path}.status`, `expected one of ${DATA_STATUSES.join(', ')}`)
     }
     if ('hash' in o) str(o.hash, `${path}.hash`)
+    if ('values' in o) obj(o.values, `${path}.values`)
     return
   }
   fields(o, path, ['hash', 'tables'], ['values', 'delta'])

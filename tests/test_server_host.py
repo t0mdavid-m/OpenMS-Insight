@@ -29,13 +29,11 @@ from websockets.sync.client import connect  # noqa: E402
 
 from openms_insight import LinePlot, Table  # noqa: E402
 from openms_insight.contracts import validate_to_engine, validate_to_view  # noqa: E402
+from openms_insight.core.messages import jsonable as _jsonable  # noqa: E402
+from openms_insight.core.messages import view_data as _view_data  # noqa: E402
 from openms_insight.core.payload import as_delta  # noqa: E402
 from openms_insight.hosts import server as server_module  # noqa: E402
-from openms_insight.hosts.server import (  # noqa: E402
-    InsightServer,
-    _jsonable,
-    _view_data,
-)
+from openms_insight.hosts.server import InsightServer  # noqa: E402
 
 
 @pytest.fixture
