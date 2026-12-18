@@ -56,6 +56,7 @@ class ViewData(_ViewDataOptional):
 
 class _DataStatusOptional(TypedDict, total=False):
     hash: str
+    values: dict[str, Any]
 
 
 class DataStatusPayload(_DataStatusOptional):
@@ -245,11 +246,13 @@ def _view_args(value: Any, path: str) -> None:
 def _view_data(value: Any, path: str) -> None:
     obj = _obj(value, path)
     if "status" in obj:
-        _fields(obj, path, {"status"}, {"hash"})
+        _fields(obj, path, {"status"}, {"hash", "values"})
         if obj["status"] not in DATA_STATUSES:
             raise _fail(f"{path}.status", f"expected one of {', '.join(DATA_STATUSES)}")
         if "hash" in obj:
             _str(obj["hash"], f"{path}.hash")
+        if "values" in obj:
+            _obj(obj["values"], f"{path}.values")
         return
     _fields(obj, path, {"hash", "tables"}, {"values", "delta"})
     _str(obj["hash"], f"{path}.hash", non_empty=True)

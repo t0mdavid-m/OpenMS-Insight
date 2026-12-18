@@ -13,8 +13,24 @@ to the protocol changes this document, both bindings and the fixtures in one
 pull request.
 
 In the JSON encoding, an Arrow table is `{ "arrow": "<base64 IPC stream>" }`. A
-binary transport may carry the bytes directly; the validators check the JSON
-form.
+transport that carries tables itself leaves `arrow` empty and sends each table
+beside the message; the validators check the JSON form.
+
+## Hosts
+
+Every host speaks this protocol; the views read it through one adapter
+(`js-component/src/host/protocol.ts`), the engine builds it in one place
+(`openms_insight/core/messages.py`).
+
+| Host | Engine to view | View to engine |
+|---|---|---|
+| WebSocket server (`openms_insight.hosts.server`) | one JSON message per render, tables inline | one JSON message per change |
+| Streamlit (`openms_insight.rendering.bridge`) | the render as the component's `message` argument; tables beside it as Streamlit Arrow arguments `table__<name>` and `source__<name>` | the component value `{ seq, messages, frameHeight? }` |
+
+Streamlit returns a component's last value on every script run, so the bridge
+applies a value once, by its `seq`. It may also drop a value that a newer one
+replaces before a run reads it; a `select` therefore holds every change against
+the selection the view was sent last, not only the newest one.
 
 ## Identities
 
@@ -44,7 +60,8 @@ transport that answers every message, the engine holds the only copy and assigns
 ```ts
 type ToView =
   | { type: 'render'; view: ViewId; args: ViewArgs; selection: SelectionState
-      data: ViewData | { status: 'awaitingFilter' | 'loading' | 'unchanged'; hash?: DataHash } }
+      data: ViewData | { status: 'awaitingFilter' | 'loading' | 'unchanged'; hash?: DataHash
+                         values?: Record<string, unknown> } }
   | { type: 'selection'; selection: SelectionState }        // selection moved, data did not
   | { type: 'error'; view: ViewId; message: string }
 
@@ -78,11 +95,10 @@ sends `request`, which is answered with the full data.
 ### Sending only what a view lacks
 
 A host remembers per view the data hash it sent last. Data of that hash goes as
-`{ status: 'unchanged', hash }`; when the arguments are also those sent last, the
-view is sent only a `selection` message. A `request` makes the host forget what it
-sent, so the answer carries the full data. The WebSocket host
-(`openms_insight.hosts.server`) works this way; the Streamlit bridge still sends
-its own payload.
+`{ status: 'unchanged', hash }`, with any `values` that changed while the data
+did not (a plot's configuration); the server sends a view only a `selection`
+message when its arguments are also those sent last. A `request` makes the host
+forget what it sent, so the answer carries the full data.
 
 ## View to engine
 
