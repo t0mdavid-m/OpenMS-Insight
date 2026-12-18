@@ -47,7 +47,7 @@ def __getattr__(name: str) -> object:
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-__version__ = "0.7.14"
+__version__ = "0.7.15"
 
 __all__ = [
     # Core
