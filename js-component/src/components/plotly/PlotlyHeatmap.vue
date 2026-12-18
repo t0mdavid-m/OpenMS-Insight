@@ -840,6 +840,11 @@ export default defineComponent({
       return (rows as HeatmapBox[]) || []
     },
 
+    /** Settings of set_boxes() as text: changes only when one of them does. */
+    boxesConfig(): string {
+      return JSON.stringify(this.args.boxes ?? null)
+    },
+
     /** Id of the box selected through ``boxes.selection``, from any component. */
     selectedBoxId(): unknown {
       const identifier = this.args.boxes?.selection
@@ -849,7 +854,7 @@ export default defineComponent({
 
     /** One line trace with every box outline, each closed and separated by a gap. */
     boxTrace(): Plotly.Data | null {
-      if (this.boxRows.length === 0) return null
+      if (this.boxRows.length === 0 || this.args.boxes?.rectangles === false) return null
       const x: (number | null)[] = []
       const y: (number | null)[] = []
       for (const b of this.boxRows) {
@@ -868,6 +873,35 @@ export default defineComponent({
         hoverinfo: 'skip',
         // Not a row of heatmapData: keeps the shared click handler away from it
         customdata: x.map(() => 'box'),
+      } as Plotly.Data
+    },
+
+    /** One dot per box at its point (``centers=`` of set_boxes); the selected one larger. */
+    boxCenterTrace(): Plotly.Data | null {
+      if (!this.args.boxes?.centers) return null
+      const rows = this.boxRows.filter(
+        (b) => typeof b.cx === 'number' && typeof b.cy === 'number'
+      )
+      if (rows.length === 0) return null
+      const selected = this.selectedBoxId
+      const hasSelection = selected !== undefined && selected !== null
+      const label = this.args.boxes?.label
+      return {
+        type: 'scattergl',
+        mode: 'markers',
+        name: label || 'boxes',
+        // One legend entry for the boxes: the outlines carry it when drawn
+        showlegend: !!label && this.args.boxes?.rectangles === false,
+        x: rows.map((b) => b.cx as number),
+        y: rows.map((b) => b.cy as number),
+        marker: {
+          color: this.args.boxes?.color || '#2ca02c',
+          size: rows.map((b) => (hasSelection && b.id === selected ? 11 : 6)),
+          line: { color: 'white', width: 1 },
+        },
+        hoverinfo: 'skip',
+        // Not a row of heatmapData: keeps the shared click handler away from it
+        customdata: rows.map(() => 'box'),
       } as Plotly.Data
     },
 
@@ -927,6 +961,7 @@ export default defineComponent({
     selectedBoxShapes(): Partial<Plotly.Shape>[] {
       const selected = this.selectedBoxId
       if (selected === undefined || selected === null) return []
+      if (this.args.boxes?.rectangles === false) return []
       return this.boxRows
         .filter((b) => b.id === selected)
         .map((b) => ({
@@ -1044,6 +1079,11 @@ export default defineComponent({
     },
 
     selectedBoxId() {
+      if (this.isInitialized && this.plotInitialized) this.renderPlot()
+    },
+
+    // Dots, rectangles or both, colour or legend changed from Python
+    boxesConfig() {
       if (this.isInitialized && this.plotInitialized) this.renderPlot()
     },
 
@@ -1203,7 +1243,10 @@ export default defineComponent({
 
     /** Append the box outlines, last so trace 0 stays the points. */
     withBoxes(traces: Plotly.Data[]): Plotly.Data[] {
-      return this.boxTrace ? [...traces, this.boxTrace] : traces
+      const boxes = [this.boxTrace, this.boxCenterTrace].filter(
+        (t): t is Plotly.Data => t !== null
+      )
+      return [...traces, ...boxes]
     },
 
     /** Select the smallest box containing a clicked position. */

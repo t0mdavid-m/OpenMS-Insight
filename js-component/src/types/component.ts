@@ -323,6 +323,10 @@ export interface HeatmapComponentArgs extends BaseComponentArgs, MeasureArgs, Im
     label?: string | null
     color?: string
     maxBoxes?: number
+    /** Each box carries a point (cx, cy), drawn as a dot */
+    centers?: boolean
+    /** false: only the dots are drawn */
+    rectangles?: boolean
   }
 }
 
@@ -333,6 +337,9 @@ export interface HeatmapBox {
   y0: number
   y1: number
   id?: unknown
+  /** Point of the box drawn as a dot, with boxes.centers */
+  cx?: number
+  cy?: number
 }
 
 /**
