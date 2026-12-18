@@ -10,6 +10,8 @@
  * on the natural height of the taller one and shrink again when it shrinks.
  */
 
+import { TILE_ATTRIBUTE, TILE_EVENT } from './panel/framePanel'
+
 const FILL_ATTRIBUTE = 'data-insight-row-fill'
 const COLUMN_SELECTOR = '[data-testid="stColumn"], [data-testid="column"]'
 
@@ -50,6 +52,9 @@ function contentBottom(column: Element): number {
 export function rowFillExtra(): number {
   const frame = frameElement()
   if (!frame) return 0
+  // In full screen the view fills the window (or its tile), not its row; the
+  // frame is out of the page's flow then, and its column measured without it
+  if (frame.hasAttribute(TILE_ATTRIBUTE) || document.fullscreenElement) return 0
   const column = frame.closest(COLUMN_SELECTOR)
   const row = column?.parentElement
   if (!column || !row) return 0
@@ -117,7 +122,12 @@ export function watchRow(onChange: () => void): () => void {
     schedule()
   })
   mutationObserver.observe(row, { childList: true, subtree: true })
+  // Full screen on or off: the view stops (or starts again) filling its row
+  window.addEventListener(TILE_EVENT, schedule)
+  document.addEventListener('fullscreenchange', schedule)
   return () => {
+    window.removeEventListener(TILE_EVENT, schedule)
+    document.removeEventListener('fullscreenchange', schedule)
     if (timer !== null) clearTimeout(timer)
     resizeObserver.disconnect()
     mutationObserver.disconnect()

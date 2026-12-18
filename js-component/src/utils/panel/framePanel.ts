@@ -400,15 +400,13 @@ export class FramePanel {
       if (!this.menuOpen) return
       const target = event.target as HTMLElement | null
       if (target?.closest('.ip-menu, [data-testid="panel-windows"]')) return
-      this.menuOpen = false
-      this.render()
+      this.closeMenu()
     }
     this.doc.addEventListener('pointerdown', onPointer)
     // A click in a view moves the focus into its frame: the page loses it
     const onBlur = (): void => {
       if (!this.menuOpen) return
-      this.menuOpen = false
-      this.render()
+      this.closeMenu()
     }
     this.host.addEventListener('blur', onBlur)
     this.cleanups.push(() => this.host.removeEventListener('blur', onBlur))
@@ -430,6 +428,17 @@ export class FramePanel {
       () => this.doc.removeEventListener('keydown', onKey),
       () => this.host.clearInterval(timer),
     )
+  }
+
+  /**
+   * Close the floating menu without drawing the bar again: the press that
+   * closes it may start a drag (a window's grip or header), which a redraw
+   * would take from under the pointer.
+   */
+  private closeMenu(): void {
+    this.menuOpen = false
+    this.ui?.querySelector('.ip-menu')?.remove()
+    this.ui?.querySelector('[data-testid="panel-windows"]')?.setAttribute('aria-pressed', 'false')
   }
 
   /** Keep the order listing every view of the panel after the views changed. */
