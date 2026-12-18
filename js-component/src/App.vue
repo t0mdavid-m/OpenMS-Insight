@@ -44,11 +44,9 @@ import HelpIcon from './components/common/HelpIcon.vue'
 
 // Height of the view with its data, measured; sent along with the next state
 let reportedFrameHeight = 0
-// Full screen: smallest height a view is given, adjustments before giving up,
-// and how long a view has to draw before it is measured
-const MIN_FIT_HEIGHT = 120
+// Full screen: smallest height a view is given, and adjustments before giving up
+const MIN_FIT_HEIGHT = 100
 const MAX_FIT_TRIES = 6
-const FIT_DELAY_MS = 80
 
 /** Height of everything a (scrolling) element shows, its last margin included. */
 function contentHeight(root: HTMLElement): number {
@@ -349,7 +347,7 @@ export default defineComponent({
        */
       fitOffset: 0,
       fitTries: 0,
-      fitTimer: undefined as ReturnType<typeof setTimeout> | undefined,
+      fitTimer: undefined as number | undefined,
       fitObserver: undefined as ResizeObserver | undefined,
     }
   },
@@ -498,15 +496,17 @@ export default defineComponent({
       this.scheduleFit()
     },
     scheduleFit(): void {
-      if (this.fitTimer !== undefined) clearTimeout(this.fitTimer)
-      // After the view has drawn at its new height (plots relayout asynchronously)
-      this.fitTimer = setTimeout(() => {
-        this.fitTimer = undefined
-        this.fitToScreen()
-      }, FIT_DELAY_MS)
+      if (this.fitTimer !== undefined) return
+      // Once the view has drawn at its new height (the frame after next)
+      this.fitTimer = requestAnimationFrame(() => {
+        this.fitTimer = requestAnimationFrame(() => {
+          this.fitTimer = undefined
+          this.fitToScreen()
+        })
+      })
     },
     stopFit(): void {
-      if (this.fitTimer !== undefined) clearTimeout(this.fitTimer)
+      if (this.fitTimer !== undefined) cancelAnimationFrame(this.fitTimer)
       this.fitTimer = undefined
       this.fitObserver?.disconnect()
       this.fitObserver = undefined
