@@ -5,9 +5,18 @@ from unittest.mock import MagicMock, patch
 
 import polars as pl
 import pytest
+from view_values import data_sent, select, selection, table, value
 
 from openms_insight import StateManager, Table, defer_reruns
 from openms_insight.rendering.bridge import render_component
+
+
+def request(view):
+    return {"type": "request", "view": view}
+
+
+def event(view, nonce):
+    return {"type": "event", "view": view, "nonce": nonce, "event": {"nonce": nonce}}
 
 
 class Rerun(Exception):
@@ -76,8 +85,8 @@ def test_one_rerun_after_all_components(rerun, vue, temp_cache_dir):
     # same run, not only after the rerun
     rows_call = vue.call_args_list[1].kwargs
     assert rows_call["key"] == "rows"
-    assert rows_call["dataChanged"] is True
-    assert list(rows_call["tableData"]["scan"]) == [1, 1]
+    assert data_sent(rows_call)
+    assert list(table(rows_call, "tableData")["scan"]) == [1, 1]
 
     # Next run: every payload is cached, nothing asks for a rerun
     with defer_reruns():
@@ -121,19 +130,19 @@ def test_data_request_resends_in_a_rerun(rerun, vue, temp_cache_dir):
         render_component(first, state, key="scans")
     render_component(first, state, key="scans")  # sends the data
     render_component(first, state, key="scans")
-    assert vue.call_args.kwargs["dataChanged"] is False
+    assert not data_sent(vue.call_args.kwargs)
 
     # Streamlit keeps returning the value Vue sent last, request included
-    vue.return_value = {"_requestData": 1}
+    vue.return_value = value(request("scans"))
     with pytest.raises(Rerun):
         render_component(first, state, key="scans")
     render_component(first, state, key="scans")
-    assert vue.call_args.kwargs["dataChanged"] is True
+    assert data_sent(vue.call_args.kwargs)
     # ...and the kept request does not rerun or resend again
     render_component(first, state, key="scans")
-    assert vue.call_args.kwargs["dataChanged"] is False
+    assert not data_sent(vue.call_args.kwargs)
 
-    vue.return_value = {"_requestData": 2}
+    vue.return_value = value(request("scans"))
     with pytest.raises(Rerun):
         render_component(first, state, key="scans")
 
@@ -148,23 +157,23 @@ def test_view_drawn_again_gets_its_data(rerun, vue, mock_streamlit, temp_cache_d
     first, _ = _tables(temp_cache_dir)
     with pytest.raises(Rerun):
         render_component(first, state, key="scans")
-    vue.return_value = {"_requestData": 1}
+    vue.return_value = value(request("scans"))
     with pytest.raises(Rerun):
         render_component(first, state, key="scans")
     render_component(first, state, key="scans")  # sends the data
     render_component(first, state, key="scans")
-    assert vue.call_args.kwargs["dataChanged"] is False
+    assert not data_sent(vue.call_args.kwargs)
 
     # A run without this view: Streamlit forgets its value, the browser its view
     del mock_streamlit["scans"]
     vue.return_value = None
     render_component(first, state, key="scans")
-    assert vue.call_args.kwargs["dataChanged"] is True
-    assert list(vue.call_args.kwargs["tableData"]["id"]) == [0, 1, 2]
+    assert data_sent(vue.call_args.kwargs)
+    assert list(table(vue.call_args.kwargs, "tableData")["id"]) == [0, 1, 2]
 
     # Its own requests count from 1 again, and are acted on
     del mock_streamlit["scans"]
-    vue.return_value = {"_requestData": 1}
+    vue.return_value = value(request("scans"))
     with pytest.raises(Rerun):
         render_component(first, state, key="scans")
 
@@ -178,17 +187,17 @@ def test_data_sent_in_a_run_that_reruns_is_sent_again(rerun, vue, temp_cache_dir
         with defer_reruns():
             render_component(first, state, key="scans")
             render_component(second, state, key="rows")
-    assert vue.call_args.kwargs["dataChanged"] is True
+    assert data_sent(vue.call_args.kwargs)
 
     with defer_reruns():
         render_component(first, state, key="scans")
         render_component(second, state, key="rows")
-    assert vue.call_args.kwargs["dataChanged"] is True  # sent again
+    assert data_sent(vue.call_args.kwargs)  # sent again
 
     with defer_reruns():
         render_component(first, state, key="scans")
         render_component(second, state, key="rows")
-    assert vue.call_args.kwargs["dataChanged"] is False
+    assert not data_sent(vue.call_args.kwargs)
 
 
 def test_click_is_seen_by_components_rendered_before_it(
@@ -207,7 +216,7 @@ def test_click_is_seen_by_components_rendered_before_it(
 
     # Streamlit returns each component's last value on every run
     vue.side_effect = lambda **kwargs: mock_streamlit.get(kwargs["key"])
-    mock_streamlit["scans"] = {"id": state.session_id, "counter": 0}
+    mock_streamlit["scans"] = None
     with pytest.raises(Rerun):
         render()
     render()
@@ -215,13 +224,13 @@ def test_click_is_seen_by_components_rendered_before_it(
     reruns = rerun.call_count
 
     # The user clicks scan 2 in the table rendered last
-    mock_streamlit["scans"] = {"id": state.session_id, "counter": 5, "scan": 2}
+    mock_streamlit["scans"] = value(select("scans", 5, scan=2))
     render()
     assert state.get_selection("scan") == 2
     assert rerun.call_count == reruns
     rows_call = vue.call_args_list[-2].kwargs
     assert rows_call["key"] == "rows"
-    assert list(rows_call["tableData"]["scan"]) == [2]
+    assert list(table(rows_call, "tableData")["scan"]) == [2]
 
     # The value Streamlit keeps returning is not applied again: a selection made
     # since (here by Python) stands
@@ -239,14 +248,14 @@ def test_view_event_is_applied_once(rerun, vue, temp_cache_dir):
         render_component(table, state, key="scans")
     applied = []
     table._handle_event = lambda event: applied.append(event["nonce"]) or True
-    vue.return_value = {"counter": 0, "_event": {"type": "x", "nonce": "a"}}
+    vue.return_value = value(event("scans", "a"))
     with pytest.raises(Rerun):
         render_component(table, state, key="scans")
     calls = rerun.call_count
     render_component(table, state, key="scans")
     assert applied == ["a"]
     assert rerun.call_count == calls
-    vue.return_value = {"counter": 0, "_event": {"type": "x", "nonce": "b"}}
+    vue.return_value = value(event("scans", "b"))
     with pytest.raises(Rerun):
         render_component(table, state, key="scans")
     assert applied == ["a", "b"]
@@ -283,6 +292,6 @@ def test_new_filter_replaces_a_stale_selection_in_the_same_run(
     state.set_selection("scan", 2)
     run()
     rows_call = vue.call_args_list[-1].kwargs
-    assert list(rows_call["tableData"]["scan"]) == [2, 2]
-    assert rows_call["selection_store"]["row"] == 2
+    assert list(table(rows_call, "tableData")["scan"]) == [2, 2]
+    assert selection(rows_call)["row"] == 2
     assert state.get_selection("row") == 2

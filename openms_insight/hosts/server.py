@@ -14,7 +14,7 @@ with no script rerun.
 Needs the ``server`` extra (Starlette and Uvicorn). Views and server exchange
 the messages of the view protocol (``openms_insight.contracts``,
 docs/view-protocol.md): ``render``, ``selection`` and ``error`` to a view,
-``select``, ``request`` and ``event`` from it. A view is sent only what it does
+``select``, ``request``, ``event`` and ``annotate`` from it. A view is sent only what it does
 not hold: data it was sent last is ``unchanged``, a table a component lists in
 ``_delta_tables`` goes as the rows that are new.
 """
@@ -22,16 +22,22 @@ not hold: data it was sent last is ``unchanged``, a table a component lists in
 from __future__ import annotations
 
 import asyncio
-import base64
 import hashlib
 import html
 import json
-import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ..contracts import ProtocolError, validate_to_engine, validate_to_view
+from ..core.annotations import _store_component_annotations, decode_annotations
+from ..core.messages import (
+    is_frame,
+    jsonable,
+    selection_state,
+    view_args,
+    view_data,
+)
 from ..core.panel import panel_args
 from ..core.payload import as_delta, hash_data
 from ..core.session import use_session_store
@@ -45,9 +51,6 @@ if TYPE_CHECKING:
 
 DIST = Path(__file__).resolve().parent.parent / "js-component" / "dist"
 
-# Keys of the selection state that are not selections
-_STATE_META = frozenset({"id", "counter", "selection_counter", "pagination_counter"})
-
 
 def _install_hint() -> ImportError:
     return ImportError(
@@ -59,39 +62,6 @@ def _install_hint() -> ImportError:
 # --- Payload encoding ----------------------------------------------------------
 
 
-def _is_frame(value: Any) -> bool:
-    return hasattr(value, "to_arrow") or type(value).__name__ == "DataFrame"
-
-
-def _encode_table(frame: Any) -> dict[str, str]:
-    """A pandas or polars DataFrame as {"arrow": base64 Arrow IPC stream}."""
-    import pyarrow as pa
-
-    if hasattr(frame, "to_arrow"):  # polars
-        table = frame.to_arrow()
-    else:
-        table = pa.Table.from_pandas(frame, preserve_index=False)
-    sink = pa.BufferOutputStream()
-    with pa.ipc.new_stream(sink, table.schema) as writer:
-        writer.write_table(table)
-    return {"arrow": base64.b64encode(sink.getvalue().to_pybytes()).decode()}
-
-
-def _jsonable(value: Any) -> Any:
-    """Plain JSON: numpy scalars and arrays unwrapped, NaN and inf as null."""
-    if _is_frame(value):
-        return _encode_table(value)
-    if isinstance(value, dict):
-        return {str(k): _jsonable(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_jsonable(v) for v in value]
-    if hasattr(value, "tolist") and not isinstance(value, (str, bytes)):
-        return _jsonable(value.tolist())  # numpy arrays and scalars
-    if isinstance(value, float) and not math.isfinite(value):
-        return None
-    return value
-
-
 def _data_hash(data: dict[str, Any]) -> str:
     """Hash of a view's data: its tables and every other value it is sent.
 
@@ -99,47 +69,9 @@ def _data_hash(data: dict[str, Any]) -> str:
     which the Streamlit bridge sends with every render; this host sends a
     view nothing when the hash is the one it holds, so they count here.
     """
-    others = {k: v for k, v in data.items() if k.startswith("_") and not _is_frame(v)}
-    extra = json.dumps(_jsonable(others), sort_keys=True, default=str)
+    others = {k: v for k, v in data.items() if k.startswith("_") and not is_frame(v)}
+    extra = json.dumps(jsonable(others), sort_keys=True, default=str)
     return hashlib.sha256(f"{hash_data(data)}|{extra}".encode()).hexdigest()
-
-
-def _view_data(payload: dict[str, Any], data_hash: str) -> dict[str, Any]:
-    """A view's data payload as the protocol's ViewData."""
-    delta = payload.get("_delta")
-    sources: dict[str, Any] = {}
-    tables: dict[str, Any] = {}
-    values: dict[str, Any] = {}
-    for key, value in payload.items():
-        if key in ("_delta", "_hash"):
-            continue
-        name = key.removesuffix("__src").removesuffix("__add")
-        if delta and name in delta["tables"] and key != name:
-            target = sources if key.endswith("__src") else tables
-            target[name] = _encode_table(value)
-        elif _is_frame(value):
-            tables[key] = _encode_table(value)
-        else:
-            values[key] = _jsonable(value)
-    data: dict[str, Any] = {"hash": data_hash, "tables": tables}
-    if values:
-        data["values"] = values
-    if delta:
-        data["delta"] = {"base": delta["base"], "sources": sources}
-    return data
-
-
-def _selection(session_id: str, state: dict[str, Any]) -> dict[str, Any]:
-    """The protocol's SelectionState of a StateManager state."""
-    return {
-        "session": session_id,
-        "revision": int(state.get("counter", 0)),
-        "values": {
-            key: _jsonable(value)
-            for key, value in state.items()
-            if key not in _STATE_META and value is not None
-        },
-    }
 
 
 # --- Sessions ------------------------------------------------------------------
@@ -201,7 +133,7 @@ class InsightServer:
             if manager.get_selection(identifier) is None:
                 manager.set_selection(identifier, value)
         state = manager.get_state_for_vue()
-        selection = _selection(session_id, state)
+        selection = selection_state(session_id, state)
 
         args = component._get_component_args()
         args["height"] = view.height
@@ -213,16 +145,8 @@ class InsightServer:
         args["panel"] = panel_args(component, view_id)
         args.update(component._state_args(state))
         filters = getattr(component, "_filters", None) or {}
-        kind = args.pop("componentType", type(component).__name__)
-        view_args = _jsonable(
-            {
-                **args,
-                "component": kind,
-                "interactivity": getattr(component, "_interactivity", None) or {},
-                "filters": filters,
-            }
-        )
-        args_json = json.dumps(view_args, sort_keys=True)
+        args = view_args(component, args)
+        args_json = json.dumps(args, sort_keys=True)
 
         defaults = getattr(component, "_filter_defaults", None) or {}
         awaiting = any(
@@ -245,23 +169,27 @@ class InsightServer:
                     payload, link.versions = as_delta(
                         payload, names, link.versions, link.sent, data_hash
                     )
-                data = _view_data(payload, data_hash)
+                data = view_data(payload, data_hash)
                 link.sent = data_hash
         link.args = args_json
         return {
             "type": "render",
             "view": view_id,
-            "args": view_args,
+            "args": args,
             "selection": selection,
             "data": data,
         }
 
     def _apply(self, view_id: str, message: dict[str, Any]) -> bool:
-        """Apply a select or event message; return whether views must redraw."""
+        """Apply a select, event or annotate message; return whether views must
+        redraw."""
         if message["type"] == "select":
             return StateManager().apply_changes(message["changes"], message["base"])
         if message["type"] == "event":
             return bool(self._views[view_id].component._handle_event(message["event"]))
+        if message["type"] == "annotate":
+            annotations = decode_annotations(message["annotations"])
+            return _store_component_annotations(view_id, annotations)
         return False
 
     # --- Transport ---------------------------------------------------------------

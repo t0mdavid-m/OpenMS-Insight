@@ -9,6 +9,10 @@ export type SessionId = string
 export type DataHash = string
 export type Identifier = string
 
+/**
+ * A table: base64 Arrow IPC stream. Empty when the transport carries the
+ * table beside the message (Streamlit's Arrow arguments).
+ */
 export interface ArrowPayload {
   arrow: string
 }
@@ -54,6 +58,8 @@ export type DataStatus = (typeof DATA_STATUSES)[number]
 export interface DataStatusPayload {
   status: DataStatus
   hash?: DataHash
+  /** Values that changed while the data did not (e.g. a plot's configuration). */
+  values?: Record<string, unknown>
 }
 
 // --- Engine to view ---------------------------------------------------------
