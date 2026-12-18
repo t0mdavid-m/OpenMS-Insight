@@ -1,10 +1,10 @@
 <template>
-  <div v-if="args.title" class="d-flex justify-center">
+  <div v-if="args.title" class="d-flex justify-center structure-title">
     <h4>{{ args.title }}</h4>
   </div>
 
-  <v-sheet class="pa-4 rounded-lg sequence-controls" style="max-width: 97%" :theme="theme?.base ?? 'light'" border>
-    <div class="d-flex flex-wrap align-center justify-end mb-2">
+  <v-sheet class="pa-4 rounded-lg sequence-controls structure-sheet" style="max-width: 97%" :theme="theme?.base ?? 'light'" border>
+    <div class="d-flex flex-wrap align-center justify-end mb-2 structure-toolbar">
       <v-select
         v-if="sources.length > 1"
         :model-value="structure?.source_id"
@@ -106,7 +106,7 @@
 
     <v-alert v-if="uploadError" type="error" variant="tonal" density="compact" class="mt-2">{{ uploadError }}</v-alert>
 
-    <div v-if="loaded" class="d-flex flex-wrap align-center justify-space-between mt-2 text-caption">
+    <div v-if="loaded" class="d-flex flex-wrap align-center justify-space-between mt-2 text-caption structure-legend">
       <div class="d-flex flex-wrap align-center">
         <template v-for="item in legend" :key="item.label">
           <span class="d-flex align-center mr-3">
@@ -518,9 +518,15 @@ export default defineComponent({
           this.viewer = markRaw(viewer)
           // 3Dmol only follows window resizes: keep its viewport in step with the
           // element when the card around it changes size (e.g. a longer legend)
+          // Once a frame: a window dragged to a new size reports every step
+          let pending = 0
           const observer = new ResizeObserver(() => {
-            viewer.resize()
-            viewer.render()
+            if (pending) return
+            pending = requestAnimationFrame(() => {
+              pending = 0
+              viewer.resize()
+              viewer.render()
+            })
           })
           observer.observe(this.$refs.viewer as HTMLElement)
           this.viewerResizeObserver = markRaw(observer)
@@ -976,6 +982,52 @@ export default defineComponent({
   },
 })
 </script>
+
+<style>
+/* Full screen: the card takes the window's height and the viewer whatever its
+   controls and legend leave, at once and at any size (no round trip through
+   viewerHeight, which only sets the first guess) */
+.view-fullscreen:has(> .structure-sheet) {
+  display: flex;
+  flex-direction: column;
+}
+.view-fullscreen > .structure-sheet {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.view-fullscreen > .structure-sheet > .structure-container {
+  flex: 1 1 0;
+  min-height: 60px;
+  height: auto !important;
+}
+/* The full screen bar or the window's header names the view already; small
+   windows keep the controls on one row and drop the legend before the structure */
+.view-fullscreen > .structure-title {
+  display: none !important;
+}
+.view-fullscreen > .structure-sheet {
+  container-type: size;
+  max-width: none !important;
+  margin: 4px;
+  padding: 8px !important;
+}
+.view-fullscreen > .structure-sheet > .structure-toolbar {
+  flex-wrap: nowrap !important;
+  overflow-x: auto;
+  scrollbar-width: none;
+  margin-bottom: 4px !important;
+}
+.view-fullscreen > .structure-sheet > .structure-toolbar > * {
+  flex-shrink: 0;
+}
+@container (max-height: 300px) {
+  .structure-legend {
+    display: none !important;
+  }
+}
+</style>
 
 <style scoped>
 .structure-source {

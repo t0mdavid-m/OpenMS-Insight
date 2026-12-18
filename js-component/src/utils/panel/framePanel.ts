@@ -80,6 +80,12 @@ const BAR_HEIGHT = 44
 const HEADER_HEIGHT = 28
 const GAP = 8
 const MARGIN = 8
+/** Stacking: tiles, then their headers, then floating windows (each above its frame), then the bar. */
+const TILE_Z = 2147482800
+const FLOAT_Z = 2147482900
+/** Smallest floating window: room for a view's toolbar and a plot or structure below it. */
+const FLOAT_MIN_WIDTH = 300
+const FLOAT_MIN_HEIGHT = 220
 
 type ViewWindow = Window & {
   [VIEW_PROPERTY]?: ViewInfo
@@ -400,15 +406,13 @@ export class FramePanel {
       if (!this.menuOpen) return
       const target = event.target as HTMLElement | null
       if (target?.closest('.ip-menu, [data-testid="panel-windows"]')) return
-      this.menuOpen = false
-      this.render()
+      this.closeMenu()
     }
     this.doc.addEventListener('pointerdown', onPointer)
     // A click in a view moves the focus into its frame: the page loses it
     const onBlur = (): void => {
       if (!this.menuOpen) return
-      this.menuOpen = false
-      this.render()
+      this.closeMenu()
     }
     this.host.addEventListener('blur', onBlur)
     this.cleanups.push(() => this.host.removeEventListener('blur', onBlur))
@@ -430,6 +434,17 @@ export class FramePanel {
       () => this.doc.removeEventListener('keydown', onKey),
       () => this.host.clearInterval(timer),
     )
+  }
+
+  /**
+   * Close the floating menu without drawing the bar again: the press that
+   * closes it may start a drag (a window's grip or header), which a redraw
+   * would take from under the pointer.
+   */
+  private closeMenu(): void {
+    this.menuOpen = false
+    this.ui?.querySelector('.ip-menu')?.remove()
+    this.ui?.querySelector('[data-testid="panel-windows"]')?.setAttribute('aria-pressed', 'false')
   }
 
   /** Keep the order listing every view of the panel after the views changed. */
@@ -537,7 +552,7 @@ export class FramePanel {
       const top = headed ? rect.y + HEADER_HEIGHT : rect.y
       const frameHeight = headed ? rect.height - HEADER_HEIGHT : rect.height
       // Floating windows above the tiles, the front one last; all below the bar and headers
-      const z = floating ? 2147482900 + (index - this.floatStart) * 2 + 1 : 2147482800
+      const z = floating ? FLOAT_Z + (index - this.floatStart) * 2 + 1 : TILE_Z
       rules.push(
         `iframe[${TILE_ATTRIBUTE}="${index}"]{visibility:visible!important;position:fixed!important;` +
           `left:${rect.x}px!important;top:${top}px!important;width:${rect.width}px!important;` +
@@ -603,8 +618,8 @@ export class FramePanel {
           width: w * 0.37,
           height: h * 0.43,
         }
-    const width = Math.min(Math.max(r.width, 220), w - 2 * MARGIN)
-    const height = Math.min(Math.max(r.height, 140), h - BAR_HEIGHT - MARGIN)
+    const width = Math.min(Math.max(r.width, FLOAT_MIN_WIDTH), w - 2 * MARGIN)
+    const height = Math.min(Math.max(r.height, FLOAT_MIN_HEIGHT), h - BAR_HEIGHT - MARGIN)
     return {
       x: Math.round(Math.min(Math.max(r.x, MARGIN), w - width - MARGIN)),
       y: Math.round(Math.min(Math.max(r.y, BAR_HEIGHT), h - height - MARGIN)),
@@ -784,6 +799,13 @@ html.insight-panel-dragging iframe[${TILE_ATTRIBUTE}] { pointer-events: none !im
     )
     ui.appendChild(bar)
 
+    // Tile headers and dividers on a layer of their own, right above the tiles
+    // and below the floating windows, which would otherwise show them through
+    const tileLayer = this.el('div', 'insight-panel-ui')
+    tileLayer.style.zIndex = String(TILE_Z + 1)
+    this.doc.body.appendChild(tileLayer)
+    this.floatLayers.push(tileLayer)
+
     // The divider between the view and the page sets the view's width
     if (side) {
       const [view, page] = this.sideRects({
@@ -793,7 +815,7 @@ html.insight-panel-dragging iframe[${TILE_ATTRIBUTE}] { pointer-events: none !im
         height: this.host.innerHeight - BAR_HEIGHT - MARGIN,
       })
       const leftRect = view.x < page.x ? view : page
-      ui.appendChild(this.gutter(leftRect, 'side'))
+      tileLayer.appendChild(this.gutter(leftRect, 'side'))
     }
 
     // A header over each floating window: drag to move, make main, close; a
@@ -821,12 +843,12 @@ html.insight-panel-dragging iframe[${TILE_ATTRIBUTE}] { pointer-events: none !im
       if (side ? index > 0 : this.shown.length > 1)
         header.appendChild(this.button('✕', 'Hide this view', () => this.hide(tile.info.key)))
       header.addEventListener('pointerdown', (event) => this.startDrag(event, header, tile))
-      ui.appendChild(header)
+      tileLayer.appendChild(header)
     })
 
     // The focus layout's divider sets the main view's width
     if (panel && this.arrangement.layout === 'focus' && this.shown.length > 1) {
-      ui.appendChild(this.gutter(this.shown[0].rect, 'focus'))
+      tileLayer.appendChild(this.gutter(this.shown[0].rect, 'focus'))
     }
   }
 
@@ -873,7 +895,7 @@ html.insight-panel-dragging iframe[${TILE_ATTRIBUTE}] { pointer-events: none !im
   private drawFloat(tile: Tile, rect: Rect, index: number): void {
     // Its own layer right above its frame, so a window in front covers the header of one behind
     const ui = this.el('div', 'insight-panel-ui')
-    ui.style.zIndex = String(2147482900 + (index - this.floatStart) * 2 + 2)
+    ui.style.zIndex = String(FLOAT_Z + (index - this.floatStart) * 2 + 2)
     this.doc.body.appendChild(ui)
     this.floatLayers.push(ui)
     const key = tile.info.key
@@ -925,7 +947,7 @@ html.insight-panel-dragging iframe[${TILE_ATTRIBUTE}] { pointer-events: none !im
       rect =
         kind === 'move'
           ? { ...start, x: start.x + dx, y: Math.max(BAR_HEIGHT, start.y + dy) }
-          : { ...start, width: Math.max(220, start.width + dx), height: Math.max(140, start.height + dy) }
+          : { ...start, width: Math.max(FLOAT_MIN_WIDTH, start.width + dx), height: Math.max(FLOAT_MIN_HEIGHT, start.height + dy) }
       place()
     }
     const end = (): void => {
