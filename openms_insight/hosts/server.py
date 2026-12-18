@@ -128,7 +128,8 @@ class InsightServer:
         manager = StateManager()
         state = manager.get_state_for_vue()
 
-        initial = component.get_initial_selection(state) or {}
+        initial_selection = getattr(component, "get_initial_selection", None)
+        initial = (initial_selection(state) if initial_selection else None) or {}
         for identifier, value in initial.items():
             if manager.get_selection(identifier) is None:
                 manager.set_selection(identifier, value)
@@ -143,7 +144,10 @@ class InsightServer:
             args["toolbarSettings"] = component._toolbar_settings
         # Which views full screen can show beside this one (core/panel.py)
         args["panel"] = panel_args(component, view_id)
-        args.update(component._state_args(state))
+        # Arguments that follow the state (e.g. the stepper's neighbours)
+        state_args = getattr(component, "_state_args", None)
+        if callable(state_args):
+            args.update(state_args(state))
         filters = getattr(component, "_filters", None) or {}
         args = view_args(component, args)
         args_json = json.dumps(args, sort_keys=True)

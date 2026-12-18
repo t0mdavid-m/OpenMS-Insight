@@ -145,3 +145,22 @@ def test_annotations_are_stored_once_and_cleared_by_an_empty_table(
         pass
     assert get_component_annotations("view") is None
     assert bridge._HANDLED_VALUES_KEY in mock_streamlit
+
+
+def test_server_renders_a_sequence_view(temp_cache_dir):
+    """A component without get_initial_selection (SequenceView) renders too."""
+    from openms_insight import SequenceView
+    from openms_insight.contracts import validate_to_view
+
+    server = InsightServer()
+    server.add(
+        "seq",
+        SequenceView(
+            cache_id="proto_seq",
+            sequence_data=("PEPTIDEK", 1),
+            cache_path=str(temp_cache_dir),
+        ),
+    )
+    with use_session_store({}):
+        message = server._render("s", "seq", _Link(socket=None))
+    assert validate_to_view(message)["args"]["component"] == "SequenceView"
