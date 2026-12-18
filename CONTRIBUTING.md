@@ -666,6 +666,78 @@ This diagram shows how Python's component name connects to the Vue component:
 - **Scoped CSS**: Use `<style scoped>` for component isolation
 - **Types**: Define component-specific interfaces in `js-component/src/types/component.ts`
 
+### Full Screen and the Panel View
+
+Every component goes full screen, and from full screen the viewer can open its
+**panel**: every view on the page linked to it through the selection state, shown
+side by side and arranged by the viewer. Two views are linked when they name a
+common identifier (filters, interactivity, multi-selection or a shared zoom); the
+panel is every view reachable that way, so a table, the spectrum it filters and the
+3D plot of the same spectrum come together, while an unrelated plot on the page
+stays out.
+
+Full screen has three view modes, chosen in the bar at the top:
+
+- **This view**: the view alone, filling the screen.
+- **Side by side**: the view over the full height of one half of the screen and
+  the page's other views as tiles on the other half, arranged like the linked
+  panel: drag a tile's title onto another to swap them (onto the large view to
+  swap with it), **Main** makes a tile the large view, **✕** hides a tile (its
+  chip in the bar brings it back). The tiles fill their half in as many columns as
+  it has room for and collapse into one column when it is narrow. The divider sets
+  the view's width, **⇄ Swap sides** moves the view to the other side.
+- **Linked panel**: the view with every view linked to it, arranged by the viewer.
+  **Focus, Grid, Columns, Rows** choose the layout; Focus shows one view large and
+  the others beside it, its divider sets the large view's width. Dragging a view by
+  its title onto another swaps them. **Main** makes a view the large one, **Alone**
+  shows it by itself, **✕** hides it from the panel (its chip in the bar brings it
+  back).
+
+**▣ Linked windows** in the bar (alone and side by side) lists the views linked to
+the large one; each one ticked opens as a window over the screen. Drag a window by its
+title to move it and by its corner to resize it, **Main** swaps it with the large
+view, **✕** closes it. A window moved or resized comes to the front.
+
+Selections work in every mode as on the page. **Reset** restores the first
+arrangement. The mode and the arrangement are kept per panel for the browser
+session, so the next full screen opens in the last mode. Esc or **Exit full screen**
+returns to the page.
+
+Videos: [side by side](docs/media/fullscreen-panel/fullscreen-side-by-side.mp4),
+[linked windows](docs/media/fullscreen-panel/fullscreen-linked-windows.mp4),
+[opening the panel](docs/media/fullscreen-panel/fullscreen-panel-open.mp4),
+[arranging it](docs/media/fullscreen-panel/fullscreen-panel-arrange.mp4).
+
+**Guideline for every component.** A new component gets all of this without code of
+its own if it follows these rules:
+
+1. **Offer the switch.** Plots get it from `PlotToolbar`; any other view puts
+   `FullscreenButton` in its toolbar. Do not call the Fullscreen API yourself: the
+   switch goes through `toggleFullscreen()` in `utils/fullscreen.ts`, which opens the
+   page's panel when it can and falls back to the view's own frame otherwise.
+2. **Fill the height you are given.** While `fullscreen` is true, App.vue passes the
+   tile's height as `args.height` (and `viewerHeight` for the structure viewer). Size
+   from it, watch it, and keep the toolbar and title inside it. A tile can be as low
+   as 240 px and as narrow as 260 px; the view must stay usable there (collapse the
+   toolbar, scroll rather than clip).
+3. **Follow the width.** A tile can change width without changing height. Plotly
+   figures are refitted by `resizePlots()`; anything else measures its container
+   (ResizeObserver or the window's `resize` event), never the page.
+4. **Declare every link in Python.** The panel learns a view's links from the
+   `panel` argument that `core/panel.py` builds from `_filters`, `_interactivity`,
+   `_multi_select` and `_zoom_identifier`. A component that links through another
+   attribute must add it there, or its view will be missing from the panel.
+5. **Keep the panel out of the view.** Views do not know about tiles, other frames or
+   the page. The panel lives in `utils/panel/`: `layout.ts` (geometry) and `links.ts`
+   (which views belong together) are pure and host-independent; `framePanel.ts` is
+   the adapter for views in same-origin frames, as Streamlit draws them. A host that
+   puts views on one page as Custom Elements ([ADR 0002](docs/adr/0002-host-independent-views.md))
+   reuses the first two and only replaces the adapter.
+6. **Check it.** Open the component in full screen, try side by side on both sides
+   and with a narrow view, open its panel with at least one linked view, try every
+   layout, open it as a linked window over another view and resize the window, and click through a
+   selection in each mode.
+
 ### Quick Reference: Existing Components
 
 Study these to understand common patterns:

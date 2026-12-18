@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ..contracts import ProtocolError, validate_to_engine, validate_to_view
+from ..core.panel import panel_args
 from ..core.payload import as_delta, hash_data
 from ..core.session import use_session_store
 from ..core.state import StateManager
@@ -208,6 +209,8 @@ class InsightServer:
             args["help"] = component._help
         if getattr(component, "_toolbar_settings", None):
             args["toolbarSettings"] = component._toolbar_settings
+        # Which views full screen can show beside this one (core/panel.py)
+        args["panel"] = panel_args(component, view_id)
         args.update(component._state_args(state))
         filters = getattr(component, "_filters", None) or {}
         kind = args.pop("componentType", type(component).__name__)

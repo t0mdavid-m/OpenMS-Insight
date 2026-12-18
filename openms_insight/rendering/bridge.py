@@ -13,6 +13,7 @@ import polars as pl
 import streamlit as st
 
 from ..core.multi_select import match_selection
+from ..core.panel import panel_args
 from ..core.payload import (
     DELTA_MIN_ROWS,
     DELTA_VERSIONS,
@@ -1033,6 +1034,8 @@ def _render_component(
     toolbar_settings = getattr(component, "_toolbar_settings", None)
     if toolbar_settings:
         component_args["toolbarSettings"] = toolbar_settings
+    # Which views full screen can show beside this one (core/panel.py)
+    component_args["panel"] = panel_args(component, key)
 
     # Batch resend: if any component requested data in previous run, clear ALL hashes
     if st.session_state.get(_BATCH_RESEND_KEY):

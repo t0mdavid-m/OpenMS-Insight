@@ -151,6 +151,7 @@ def test_selection_in_one_view_redraws_the_other(url):
         assert first_table["args"]["component"] == "TabulatorTable"
         assert first_table["args"]["interactivity"] == {"spectrum": "scan_id"}
         assert first_table["args"]["height"] == 250
+        assert first_table["args"]["panel"]["key"] == "spectra"
         assert _table(first_table["data"]["tables"]["tableData"]).num_rows == 2
 
         first_plot = _render(plot)

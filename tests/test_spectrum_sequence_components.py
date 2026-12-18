@@ -1584,6 +1584,10 @@ class TestProteinStructureView:
         with pytest.raises(ValueError, match="format"):
             view.set_structure({"status": "ok", "format": "mol2", "data": ""})
         view.set_structure({"status": "missing", "message": "No structure"})
+        view.set_structure({"status": "loading", "message": "Downloading PDB 1ABC"})
+        view.set_structure({"status": "loading", "progress": 0.4})
+        with pytest.raises(ValueError, match="progress"):
+            view.set_structure({"status": "loading", "progress": 1.5})
         with pytest.raises(ValueError, match="source"):
             view.set_structure({"status": "missing", "sources": [{"id": "alphafold"}]})
         view.set_structure(

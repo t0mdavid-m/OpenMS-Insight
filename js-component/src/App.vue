@@ -39,6 +39,7 @@ import { useHost, type RenderUpdate } from '@/host'
 import type { ComponentArgs, ComponentLayout } from './types/component'
 import { applyAppTheme } from './utils/appTheme'
 import { fullscreen, resizePlots, screenHeight } from './utils/fullscreen'
+import { registerView } from './utils/panel/framePanel'
 import HelpIcon from './components/common/HelpIcon.vue'
 
 // Height of the view with its data, measured; sent along with the next state
@@ -96,6 +97,34 @@ export default defineComponent({
         return a?.help && !inCard ? String(a.help) : ''
       },
       (text) => { helpState.text = text },
+      { immediate: true },
+    )
+
+    // The page's full screen panel finds this view, and the views linked to it,
+    // by what the view tells it (core/panel.py)
+    watch(
+      () => {
+        const c = streamlitDataStore.args?.components
+        const a = c && c.length > 0 && c[0].length > 0 ? c[0][0].componentArgs : undefined
+        return [a?.panel, streamlitDataStore.theme] as const
+      },
+      ([panel, theme]) => {
+        if (!panel) return
+        registerView({
+          key: panel.key,
+          title: panel.title,
+          identifiers: panel.identifiers,
+          theme: theme
+            ? {
+                backgroundColor: theme.backgroundColor,
+                secondaryBackgroundColor: theme.secondaryBackgroundColor,
+                textColor: theme.textColor,
+                primaryColor: theme.primaryColor,
+                font: theme.font,
+              }
+            : undefined,
+        })
+      },
       { immediate: true },
     )
 

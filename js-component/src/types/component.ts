@@ -27,6 +27,8 @@ export interface BaseComponentArgs {
   help?: string
   /** Settings in the plot toolbar's gear menu (core/settings.py). */
   toolbarSettings?: import('@/utils/settings').SettingArgs[]
+  /** The view's key, title and linking identifiers, for the full screen panel (core/panel.py). */
+  panel?: { key: string; title: string; identifiers: string[] }
 }
 
 /**

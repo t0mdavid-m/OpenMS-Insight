@@ -3,9 +3,12 @@ import { ionSeries, isPrefixIon, isSuffixIon, toleranceDa, type ToleranceUnit } 
 
 // The structure set with ProteinStructureView.set_structure()
 export type StructureData = {
-  status: 'ok' | 'missing' | 'unavailable'
+  status: 'ok' | 'loading' | 'missing' | 'unavailable'
   accession?: string
   message?: string
+  // 'loading': share of the file fetched so far (0 to 1); none while its size
+  // is not known, for a bar without end
+  progress?: number
   format?: 'pdb' | 'cif'
   data?: string
   // File or model name, named in messages
