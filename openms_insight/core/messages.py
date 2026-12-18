@@ -78,13 +78,28 @@ def selection_state(session: str, state: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def view_args(component: Any, args: dict[str, Any]) -> dict[str, Any]:
+def _same(value: Any) -> Any:
+    return value
+
+
+# For a transport that serializes values itself (view_args, view_data)
+keep = _same
+
+
+def view_args(
+    component: Any, args: dict[str, Any], plain: Callable[[Any], Any] = jsonable
+) -> dict[str, Any]:
     """The ViewArgs of a component's arguments (``_get_component_args`` and
     what the host adds): ``component``, ``interactivity``, ``filters`` and the
-    view's own options."""
+    view's own options.
+
+    ``plain`` makes values plain JSON; a host whose transport serializes them
+    itself (Streamlit) passes ``keep``, which leaves them as they are and saves
+    walking large lists in Python.
+    """
     options = dict(args)
     kind = options.pop("componentType", None) or type(component).__name__
-    return jsonable(
+    return plain(
         {
             **options,
             "component": kind,
@@ -95,13 +110,17 @@ def view_args(component: Any, args: dict[str, Any]) -> dict[str, Any]:
 
 
 def view_data(
-    payload: dict[str, Any], data_hash: str, encode: Encode = inline
+    payload: dict[str, Any],
+    data_hash: str,
+    encode: Encode = inline,
+    plain: Callable[[Any], Any] = jsonable,
 ) -> dict[str, Any]:
     """A view's data payload as ViewData.
 
     ``payload`` is what a component's ``_prepare_vue_data`` returns, after
     ``core.payload.as_delta``: tables, other values, and for a delta its
-    ``<name>__src`` and ``<name>__add`` tables and ``_delta``.
+    ``<name>__src`` and ``<name>__add`` tables and ``_delta``. ``plain``: see
+    ``view_args``.
     """
     delta = payload.get("_delta")
     delta_tables = set(delta["tables"]) if delta else set()
@@ -120,7 +139,7 @@ def view_data(
         elif is_frame(value):
             tables[key] = encode("table", key, value)
         else:
-            values[key] = jsonable(value)
+            values[key] = plain(value)
     data: dict[str, Any] = {"hash": data_hash, "tables": tables}
     if values:
         data["values"] = values

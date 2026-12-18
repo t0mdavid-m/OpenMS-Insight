@@ -23,7 +23,7 @@ from ..core.annotations import (  # noqa: F401
     decode_annotations,
     get_component_annotations,
 )
-from ..core.messages import selection_state, view_args, view_data
+from ..core.messages import keep, selection_state, view_args, view_data
 from ..core.multi_select import match_selection
 from ..core.panel import panel_args
 from ..core.payload import (
@@ -967,7 +967,8 @@ def _render_message(
 
     Streamlit carries DataFrame arguments as Arrow itself, so the tables go
     beside the message as ``table__<name>`` and ``source__<name>`` (a delta
-    table's source runs), and the message's ``arrow`` fields stay empty.
+    table's source runs), and the message's ``arrow`` fields stay empty. It
+    serializes the other values too, as before: they are passed as they are.
     """
     tables: dict[str, Any] = {}
 
@@ -984,18 +985,18 @@ def _render_message(
     if data_payload.get("awaitingFilter"):
         data: dict[str, Any] = {"status": "awaitingFilter"}
     elif data_payload.get("dataChanged"):
-        data = view_data(payload, data_hash, beside)
+        data = view_data(payload, data_hash, beside, keep)
     elif data_hash:
         # Data the view holds; values sent along that the hash leaves out
         data = {"status": "unchanged", "hash": data_hash}
         if payload:
-            data["values"] = view_data(payload, data_hash)["values"]
+            data["values"] = view_data(payload, data_hash, beside, keep)["values"]
     else:
         data = {"status": "loading"}
     message = {
         "type": "render",
         "view": key,
-        "args": view_args(component, component_args),
+        "args": view_args(component, component_args, keep),
         "selection": selection_state(str(state.get("id")), state),
         "data": data,
     }
