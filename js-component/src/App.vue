@@ -16,17 +16,7 @@
       :index="0"
     />
   </div>
-  <div v-else class="d-flex w-100" style="height: 200px">
-    <v-alert
-      class="h-50 ma-8"
-      icon="mdi-application-variable-outline"
-      title="Loading..."
-      type="info"
-      density="compact"
-    >
-      <v-progress-linear indeterminate></v-progress-linear>
-    </v-alert>
-  </div>
+  <InsightLoader v-else />
 </template>
 
 <script lang="ts">
@@ -41,30 +31,34 @@ import { applyAppTheme } from './utils/appTheme'
 import { fullscreen, resizePlots, screenHeight } from './utils/fullscreen'
 import { registerView } from './utils/panel/framePanel'
 import HelpIcon from './components/common/HelpIcon.vue'
+import InsightLoader from './components/common/InsightLoader.vue'
 
 // Height of the view with its data, measured; sent along with the next state
 let reportedFrameHeight = 0
 // Each view is its own chunk, so a page with several views does not load and
-// run Plotly in every table's frame
-const TabulatorTable = defineAsyncComponent(() => import('./components/tabulator/TabulatorTable.vue'))
-const PlotlyLineplot = defineAsyncComponent(() => import('./components/plotly/PlotlyLineplot.vue'))
-const PlotlyHeatmap = defineAsyncComponent(() => import('./components/plotly/PlotlyHeatmap.vue'))
-const PlotlyClusteredHeatmap = defineAsyncComponent(() => import('./components/plotly/PlotlyClusteredHeatmap.vue'))
-const PlotlyMirrorPlot = defineAsyncComponent(() => import('./components/plotly/PlotlyMirrorPlot.vue'))
-const PlotlyVolcano = defineAsyncComponent(() => import('./components/plotly/PlotlyVolcano.vue'))
-const PlotlyPca = defineAsyncComponent(() => import('./components/plotly/PlotlyPca.vue'))
-const PlotlySeries = defineAsyncComponent(() => import('./components/plotly/PlotlySeries.vue'))
-const Plotly3D = defineAsyncComponent(() => import('./components/plotly/Plotly3D.vue'))
-const PlotlyDeconvolvedSpectrum = defineAsyncComponent(() => import('./components/plotly/PlotlyDeconvolvedSpectrum.vue'))
-const SequenceView = defineAsyncComponent(() => import('./components/sequence/SequenceView.vue'))
-const ProteinSequenceView = defineAsyncComponent(() => import('./components/protein/ProteinSequenceView.vue'))
-const ProteinStructureView = defineAsyncComponent(() => import('./components/protein/ProteinStructureView.vue'))
-const OligomerTable = defineAsyncComponent(() => import('./components/oligomer/OligomerTable.vue'))
+// run Plotly in every table's frame. While a chunk loads the view shows the loader.
+const view = (loader: () => Promise<{ default: Component }>) =>
+  defineAsyncComponent({ loader, loadingComponent: InsightLoader, delay: 0 })
+const TabulatorTable = view(() => import('./components/tabulator/TabulatorTable.vue'))
+const PlotlyLineplot = view(() => import('./components/plotly/PlotlyLineplot.vue'))
+const PlotlyHeatmap = view(() => import('./components/plotly/PlotlyHeatmap.vue'))
+const PlotlyClusteredHeatmap = view(() => import('./components/plotly/PlotlyClusteredHeatmap.vue'))
+const PlotlyMirrorPlot = view(() => import('./components/plotly/PlotlyMirrorPlot.vue'))
+const PlotlyVolcano = view(() => import('./components/plotly/PlotlyVolcano.vue'))
+const PlotlyPca = view(() => import('./components/plotly/PlotlyPca.vue'))
+const PlotlySeries = view(() => import('./components/plotly/PlotlySeries.vue'))
+const Plotly3D = view(() => import('./components/plotly/Plotly3D.vue'))
+const PlotlyDeconvolvedSpectrum = view(() => import('./components/plotly/PlotlyDeconvolvedSpectrum.vue'))
+const SequenceView = view(() => import('./components/sequence/SequenceView.vue'))
+const ProteinSequenceView = view(() => import('./components/protein/ProteinSequenceView.vue'))
+const ProteinStructureView = view(() => import('./components/protein/ProteinStructureView.vue'))
+const OligomerTable = view(() => import('./components/oligomer/OligomerTable.vue'))
 
 export default defineComponent({
   name: 'App',
   components: {
     HelpIcon,
+    InsightLoader,
     TabulatorTable,
     PlotlyLineplot,
     PlotlyHeatmap,
@@ -163,7 +157,7 @@ export default defineComponent({
       // the exception: a view whose first data never arrived (its message was
       // dropped when a rerun started) has not rendered, and without the request
       // Python would keep sending only the hash and the view would stay on
-      // "Loading..."
+      // its loader
       if (streamlitDataStore.renderData === null && !streamlitDataStore.requestData) return
       const currentCounter = selectionStore.$state.counter
       const currentHash = streamlitDataStore.hash || null
