@@ -17,6 +17,13 @@ docs/view-protocol.md): ``render``, ``selection`` and ``error`` to a view,
 ``select``, ``request``, ``event`` and ``annotate`` from it. A view is sent only what it does
 not hold: data it was sent last is ``unchanged``, a table a component lists in
 ``_delta_tables`` goes as the rows that are new.
+
+Data a view's component prepared is kept per session and view, by what it
+depends on (``core.payload.payload_key``): a selection that leaves a view's
+filters as they were costs that view no recomputation. A view that connects
+with ``tables=binary`` is sent a render with tables as one binary frame, the
+tables' Arrow bytes beside the message (``binary_frame``), a quarter
+smaller than base64 and not decoded from text in the browser.
 """
 
 from __future__ import annotations
@@ -25,6 +32,7 @@ import asyncio
 import hashlib
 import html
 import json
+import struct
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -32,6 +40,7 @@ from typing import TYPE_CHECKING, Any
 from ..contracts import ProtocolError, validate_to_engine, validate_to_view
 from ..core.annotations import _store_component_annotations, decode_annotations
 from ..core.messages import (
+    arrow_ipc,
     is_frame,
     jsonable,
     selection_state,
@@ -39,8 +48,8 @@ from ..core.messages import (
     view_data,
 )
 from ..core.panel import panel_args
-from ..core.payload import as_delta, hash_data
-from ..core.session import use_session_store
+from ..core.payload import as_delta, hash_data, payload_key
+from ..core.session import get_session_store, use_session_store
 from ..core.state import StateManager
 
 if TYPE_CHECKING:
@@ -74,6 +83,51 @@ def _data_hash(data: dict[str, Any]) -> str:
     return hashlib.sha256(f"{hash_data(data)}|{extra}".encode()).hexdigest()
 
 
+# Session store key: per view, (payload_key, prepared data, data hash) of the
+# data its component prepared last
+_PREPARED_KEY = "_srv_prepared"
+
+# Tables in a binary frame start at multiples of this, so the browser reads
+# their columns in place (Arrow buffers are 8-byte aligned)
+_ALIGN = 8
+
+
+def binary_frame(
+    message: dict[str, Any], tables: list[tuple[str, str, bytes]]
+) -> bytes:
+    """A render whose tables travel beside it, as one binary WebSocket frame.
+
+    ``message`` has ``{"arrow": ""}`` for each table; ``tables`` holds
+    (kind, name, Arrow IPC bytes) for each, kind ``table`` or ``source`` as
+    in ``core.messages.Encode``. The frame is a little-endian uint32, the
+    length of a UTF-8 JSON header ``{"message": ..., "tables": [{"kind",
+    "name", "offset", "length"}, ...]}``, the header, then the tables, each at
+    its ``offset`` from the frame's start (docs/view-protocol.md).
+    """
+
+    def header(start: int) -> bytes:
+        entries, offset = [], start
+        for kind, name, raw in tables:
+            entries.append(
+                {"kind": kind, "name": name, "offset": offset, "length": len(raw)}
+            )
+            offset += -(-len(raw) // _ALIGN) * _ALIGN
+        return json.dumps({"message": message, "tables": entries}).encode()
+
+    # The header holds the offsets, which depend on the header's length
+    start = 0
+    while True:
+        head = header(start)
+        aligned = -(-(4 + len(head)) // _ALIGN) * _ALIGN
+        if aligned == start:
+            break
+        start = aligned
+    parts = [struct.pack("<I", len(head)), head, b"\0" * (start - 4 - len(head))]
+    for _kind, _name, raw in tables:
+        parts += [raw, b"\0" * (-len(raw) % _ALIGN)]
+    return b"".join(parts)
+
+
 # --- Sessions ------------------------------------------------------------------
 
 
@@ -95,6 +149,8 @@ class _Link:
     args: str | None = None
     # Row hashes of the delta tables sent, by data hash (core.payload.as_delta)
     versions: dict[str, Any] = field(default_factory=dict)
+    # Whether the view takes tables in binary frames (binary_frame)
+    binary: bool = False
 
 
 @dataclass
@@ -120,9 +176,44 @@ class InsightServer:
 
     # --- Rendering (runs in a worker thread, inside the session's store) -------
 
-    def _render(self, session_id: str, view_id: str, link: _Link) -> dict[str, Any]:
+    def _prepared(
+        self, view_id: str, component: BaseComponent, manager: StateManager
+    ) -> tuple[dict[str, Any], str]:
+        """The data the component prepares for the state, and its hash; the
+        data prepared last when what it depends on is as it was."""
+        state = manager.get_state_for_vue()
+        key = payload_key(component, state)
+        held = get_session_store().setdefault(_PREPARED_KEY, {})
+        entry = held.get(view_id)
+        if entry is not None and entry[0] == key:
+            return entry[1], entry[2]
+        # Only what the key holds, as the Streamlit bridge passes it: data
+        # read from other state would be kept past a change of it
+        dependencies = component.get_state_dependencies()
+        payload = component._prepare_vue_data({k: state.get(k) for k in dependencies})
+        data_hash = _data_hash(payload)
+        # Preparing may move the state it depends on (a table paging to the
+        # selected row); the data is then the one for neither key
+        if payload_key(component, manager.get_state_for_vue()) == key:
+            held[view_id] = (key, payload, data_hash)
+        else:
+            held.pop(view_id, None)
+        return payload, data_hash
+
+    def _render(
+        self,
+        session_id: str,
+        view_id: str,
+        link: _Link,
+        tables: list[tuple[str, str, bytes]] | None = None,
+    ) -> dict[str, Any]:
         """The message a view is sent: a render, or only the selection when its
-        arguments and data are the ones it holds."""
+        arguments and data are the ones it holds.
+
+        Given ``tables``, a list, the render's tables are appended to it as
+        (kind, name, Arrow IPC bytes) and left empty in the message, for
+        ``binary_frame``.
+        """
         view = self._views[view_id]
         component = view.component
         manager = StateManager()
@@ -161,8 +252,7 @@ class InsightServer:
             data: dict[str, Any] = {"status": "awaitingFilter"}
             link.sent = None
         else:
-            payload = component._prepare_vue_data(state)
-            data_hash = _data_hash(payload)
+            payload, data_hash = self._prepared(view_id, component, manager)
             if data_hash == link.sent:
                 if args_json == link.args:
                     return {"type": "selection", "selection": selection}
@@ -173,7 +263,15 @@ class InsightServer:
                     payload, link.versions = as_delta(
                         payload, names, link.versions, link.sent, data_hash
                     )
-                data = view_data(payload, data_hash)
+                if tables is None:
+                    data = view_data(payload, data_hash)
+                else:
+
+                    def beside(kind: str, name: str, frame: Any) -> dict[str, str]:
+                        tables.append((kind, name, arrow_ipc(frame)))
+                        return {"arrow": ""}
+
+                    data = view_data(payload, data_hash, encode=beside)
                 link.sent = data_hash
         link.args = args_json
         return {
@@ -189,6 +287,9 @@ class InsightServer:
         redraw."""
         if message["type"] == "select":
             return StateManager().apply_changes(message["changes"], message["base"])
+        # An event or annotations may change data beyond the state (a
+        # component's own settings, annotations another view reads)
+        get_session_store().pop(_PREPARED_KEY, None)
         if message["type"] == "event":
             return bool(self._views[view_id].component._handle_event(message["event"]))
         if message["type"] == "annotate":
@@ -203,12 +304,20 @@ class InsightServer:
         if link is None:
             return
 
-        def render() -> dict[str, Any]:
+        def render() -> str | bytes:
+            tables: list[tuple[str, str, bytes]] | None = [] if link.binary else None
             with use_session_store(session.store):
-                return validate_to_view(self._render(session_id, view_id, link))
+                message = self._render(session_id, view_id, link, tables)
+            validate_to_view(message)
+            if tables:
+                return binary_frame(message, tables)
+            return json.dumps(message)
 
-        message = await asyncio.to_thread(render)
-        await link.socket.send_text(json.dumps(message))
+        frame = await asyncio.to_thread(render)
+        if isinstance(frame, bytes):
+            await link.socket.send_bytes(frame)
+        else:
+            await link.socket.send_text(frame)
 
     async def _connect(self, socket: WebSocket) -> None:
         view_id = socket.query_params.get("view", "")
@@ -218,7 +327,8 @@ class InsightServer:
             return
         await socket.accept()
         session = self._sessions.setdefault(session_id, _Session())
-        link = session.links[view_id] = _Link(socket)
+        binary = socket.query_params.get("tables") == "binary"
+        link = session.links[view_id] = _Link(socket, binary=binary)
         try:
             async with session.lock:
                 await self._send(session_id, session, view_id)
