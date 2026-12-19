@@ -2,7 +2,7 @@
 
 The messages between the engine and a view, independent of the host that carries
 them. Decided in [ADR 0002](adr/0002-host-independent-views.md). This draft is
-derived from what `rendering/bridge.py` and `js-component/src/stores/streamlit-data.ts`
+derived from what `rendering/bridge.py` and `js/packages/views/src/stores/streamlit-data.ts`
 exchange today, with the Streamlit-specific parts moved out.
 
 Types are written in TypeScript in `@openms-insight/contracts`
@@ -19,7 +19,7 @@ beside the message; the validators check the JSON form.
 ## Hosts
 
 Every host speaks this protocol; the views read it through one adapter
-(`js-component/src/host/protocol.ts`), the engine builds it in one place
+(`js/packages/views/src/host/protocol.ts`), the engine builds it in one place
 (`openms_insight/core/messages.py`).
 
 | Host | Engine to view | View to engine |

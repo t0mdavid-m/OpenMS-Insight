@@ -1,6 +1,6 @@
 {
   "extends": "@vue/tsconfig/tsconfig.dom.json",
-  "include": ["env.d.ts", "src/**/*", "src/**/*.vue", "../js/packages/contracts/src/**/*"],
+  "include": ["env.d.ts", "src/**/*", "src/**/*.vue", "../contracts/src/**/*"],
   "exclude": ["src/**/__tests__/*"],
   "compilerOptions": {
     "composite": true,
@@ -8,7 +8,7 @@
     "baseUrl": ".",
     "paths": {
       "@/*": ["./src/*"],
-      "@openms-insight/contracts": ["../js/packages/contracts/src/index.ts"]
+      "@openms-insight/contracts": ["../contracts/src/index.ts"]
     }
   }
 }

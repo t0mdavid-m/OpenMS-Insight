@@ -4,10 +4,10 @@
 // which would inline the icon fonts into the stylesheet (7 MB).
 import { fileURLToPath, URL } from 'node:url'
 import { defineConfig, mergeConfig } from 'vite'
-import base from './vite.config'
+import base, { thirdPartyLicenses } from './vite.config'
 
 export default mergeConfig(
-  { ...base, plugins: (base.plugins ?? []).slice(0, 2) },
+  { ...base, plugins: [...(base.plugins ?? []).slice(0, 2), thirdPartyLicenses('lib')] },
   defineConfig({
     build: {
       outDir: 'lib',
