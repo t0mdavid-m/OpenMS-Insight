@@ -9,11 +9,14 @@
 import type Plotly from 'plotly.js-dist-min'
 
 import { fitMarginsIn } from './compactMargins'
+import { overlayIn } from './userOverlay'
 
 let current: typeof Plotly | null = null
 
 export function setPlotly(plotly: typeof Plotly): void {
   fitMarginsIn(plotly)
+  // What the user marked on the view is drawn with every plot (userOverlay.ts)
+  overlayIn(plotly)
   current = plotly
 }
 

@@ -23,10 +23,13 @@ Adding an option to another component is then: add the feature to its
 implement it in the Vue view.
 """
 
+from __future__ import annotations
+
+import os
 import warnings
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TypeVar
 
 from .image_format import image_format_args, validate_image_format
 from .keep_zoom import keep_zoom_args, validate_keep_zoom
@@ -47,9 +50,12 @@ from .top_peak_labels import (
     validate_show_top_peak_labels,
     validate_top_peak_labels,
 )
+from .user_annotations import AnnotationStore
 from .usi import usi_args, validate_usi
 from .x_markers import validate_x_marker_tolerance, validate_x_markers, x_marker_args
 from .zoom import validate_zoom_identifier, zoom_args
+
+_Component = TypeVar("_Component", bound="RenderOptions")
 
 
 @dataclass(frozen=True)
@@ -168,6 +174,44 @@ class RenderOptions:
     #: (Heatmap's zoom_identifier picks the resolution of its data, so it is
     #: part of its cache configuration).
     _own_render_options: tuple[str, ...] = ()
+
+    #: Where what people mark on the view is kept (core/user_annotations.py)
+    _annotation_store: AnnotationStore | None = None
+    _annotation_scope: Any = None
+    _annotation_author: str | None = None
+
+    def set_annotation_store(
+        self: _Component,
+        store: AnnotationStore | str | os.PathLike[str] | None,
+        scope: Any = None,
+        author: str | None = None,
+    ) -> _Component:
+        """Let people annotate this view, and keep what they mark in ``store``.
+
+        The view then offers a right-click menu on its plot (a label on a
+        point, a note, a line, a range, a box) and notes on the view as a
+        whole, inline and in full screen. Everything marked is saved at once
+        and shown again whenever the view shows the same data: the values of
+        its filters name the document, so each spectrum keeps its own labels.
+
+        Render-time only, like ``set_help``: call it before rendering, on every
+        run. It is not part of the cache configuration.
+
+        Args:
+            store: An ``AnnotationStore``, or the folder of one. ``None``
+                switches annotating off.
+            scope: The folder inside the store for this view: a name or a list
+                of names, e.g. ``[dataset, "spectrum"]``. Views given the same
+                scope share their annotations. Default: the cache id.
+            author: Who is marking, stored with each new item (default
+                ``"user"``).
+        """
+        if store is not None and not isinstance(store, AnnotationStore):
+            store = AnnotationStore(store)
+        self._annotation_store = store
+        self._annotation_scope = scope
+        self._annotation_author = author
+        return self
 
     @classmethod
     def _unsupported(cls, options: Iterable[str]) -> list[str]:

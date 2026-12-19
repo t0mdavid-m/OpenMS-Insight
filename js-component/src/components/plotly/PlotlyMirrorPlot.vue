@@ -90,6 +90,12 @@ interface AnnotationBox {
   peakY: number
 }
 
+/**
+ * On the marker traces: the markers are the tops of the sticks, so a label
+ * finds its peak along x, as in a line spectrum (utils/annotationHit.ts).
+ */
+const STICK_TOPS = { meta: { sticks: true } } as Partial<Plotly.PlotData>
+
 export default defineComponent({
   name: 'PlotlyMirrorPlot',
   components: { MeasureHint, PeakLabelEditor, PeakHoverTip, PlotToolbar },
@@ -107,7 +113,8 @@ export default defineComponent({
     const streamlitDataStore = useStreamlitDataStore()
     const selectionStore = useSelectionStore()
     const measure = useMeasure(() => !!props.args.measure)
-    const labels = usePeakLabels(() => !!props.args.peakLabels)
+    // With annotations kept by the engine, labels are made there (Annotate) and stay
+    const labels = usePeakLabels(() => !!props.args.peakLabels && !props.args.annotations)
     const pinZoom = usePinZoom(() => !!props.args.keepZoom)
     const zoom = useZoomState(() => props.args.zoomIdentifier)
     const navigation = useXNavigation()
@@ -706,6 +713,7 @@ export default defineComponent({
           marker: { color: topColors, size: 4 },
           // The read-out comes from usePeakHover (nearest peak along x)
           hoverinfo: 'none',
+          ...STICK_TOPS,
           name: this.args.titleTop || 'Top',
           customdata: (top?.x.map((_, i) => ({ side: 'top', index: i })) ?? []) as any[],
         },
@@ -716,6 +724,7 @@ export default defineComponent({
           type: 'scattergl',
           marker: { color: bottomColors, size: 4 },
           hoverinfo: 'none',
+          ...STICK_TOPS,
           name: this.args.titleBottom || 'Bottom',
           customdata: (bottom?.x.map((_, i) => ({ side: 'bottom', index: i })) ?? []) as any[],
         },

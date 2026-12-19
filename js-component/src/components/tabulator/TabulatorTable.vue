@@ -8,6 +8,7 @@
       <div class="table-toolbar">
         <div class="table-toolbar-buttons">
           <FullscreenButton />
+          <AnnotationButton />
           <v-btn
             v-if="!offersExcel"
             variant="text"
@@ -220,6 +221,7 @@
 <script lang="ts">
 import { defineComponent, type PropType } from 'vue'
 import FullscreenButton from '@/components/FullscreenButton.vue'
+import AnnotationButton from '@/components/annotations/AnnotationButton.vue'
 import { TabulatorFull as Tabulator, type CellComponent, type ColumnDefinition, type Options } from 'tabulator-tables'
 import { useStreamlitDataStore } from '@/stores/streamlit-data'
 import { useSelectionStore } from '@/stores/selection'
@@ -291,7 +293,7 @@ const KEY_MOVES: Record<string, KeyMove> = {
 
 export default defineComponent({
   name: 'TabulatorTable',
-  components: { FullscreenButton, HelpIcon },
+  components: { AnnotationButton, FullscreenButton, HelpIcon },
 
   props: {
     args: {
