@@ -1080,6 +1080,119 @@ They are plain Plotly annotations with an arrow to their peak, so the image
 download includes them. Like the measure options, `peak_labels` is a render-time
 setting and never part of the cache configuration.
 
+On a component that keeps annotations (next section) the button gives way to
+**Annotate**, whose labels are saved.
+
+### Annotating a view (`set_annotation_store`)
+
+Give a component an `AnnotationStore` and its view can be annotated, inline and
+in full screen:
+
+```python
+from openms_insight import AnnotationStore
+
+store = AnnotationStore(workspace / "annotations")  # any folder
+
+spectrum.set_annotation_store(store, scope=[dataset, "spectrum"])
+spectrum(key="spectrum", state_manager=state)
+```
+
+A right-click on the plot opens a menu where the pointer is:
+
+| | |
+|---|---|
+| **Label this point** | A text with an arrow to the peak or point under the pointer. It starts as the point's name or position; drag it to where it covers nothing. |
+| **Note** | A text at the position. Drag it to move it. |
+| **Vertical line**, **Horizontal line** | A dashed line across the plot, with a text if you give it one. |
+| **Range from here…**, **Box from here…** | The next click sets the other end: a shaded band between two x values, or a rectangle. |
+
+A click on an annotation, or a right-click on a line, range or box, opens its
+text, colour and position, and **Remove**. **Annotate** in the plot toolbar adds
+the same with clicks instead of a right-click (click, or drag across a range or
+box; **Done** or Esc ends it), hides the annotations and opens **Notes and
+list**: everything marked on the data shown, and notes on the view as a whole.
+Tables, sequence views and 3D plots have no positions to mark; they take the
+notes, behind a button beside their full screen switch.
+
+Every plot view takes annotations without code of its own: Plotly draws them as
+part of the figure, so they move with the zoom and are in the image download.
+
+**Where they are kept.** Everything is saved the moment it is made, one JSON
+file per view and data shown:
+
+```
+annotations/<scope>/<key>.json     # e.g. annotations/run_a/spectrum/spectrum-12.json
+```
+
+`scope` names the view (a name or a list of folder names; default: the cache
+id), and views given the same scope share their annotations. The key is made
+from the view's filters and their values, so each spectrum keeps its own labels
+and shows them again whenever it is selected, in any session and on any
+computer that has the folder. Keep the folder with the data, in the workspace
+for example, and a shared or reloaded workspace shows the same annotations.
+
+**A whole page at once.** A page that draws many components names the place
+once, with `annotate_views`, and every view drawn inside can be annotated:
+
+```python
+from openms_insight import AnnotationStore, annotate_views
+
+with annotate_views(AnnotationStore(workspace / "annotations"), scope=[dataset]):
+    for name, draw in panels.items():
+        with annotate_views(
+            scope=name
+        ):  # annotations/<dataset>/<name>/LinePlot/<key>.json
+            draw()
+```
+
+A block without a store continues the one around it and adds its `scope`.
+Inside, a view is filed under its component type (`LinePlot`; a second line
+plot of the same block is `LinePlot_2`, in the order drawn), so give each panel
+a block of its own, named by what it shows: views of the same data then share
+their marks wherever the page draws them. A component with a store of its own
+keeps it, and `set_annotation_store(False)` leaves one out. In an `st.fragment`,
+open the block inside the fragment, so it is there when the fragment runs alone.
+
+A mark is sent to Python the moment it is made and is kept before the page is
+drawn again, also when that takes a while or draws another view by then. Should
+it not be kept (the folder cannot be written, the app has given the component
+another dataset meanwhile), the view takes it back and says why. In a Streamlit
+app with several pages, call `save_pending_annotations()` at the start of every
+page: a mark made just before the user went to a page without annotated views
+is then kept too.
+
+```python
+from openms_insight import save_pending_annotations
+
+save_pending_annotations()  # first thing on each page
+```
+
+`set_annotation_store` is a render-time setting like `set_help`: call it before
+rendering, on every run. It never enters the cache configuration.
+
+**Writing them from Python.** Another program, an assistant for example, writes
+to the same files through the store, also while the page is open. Writers send
+single operations, so they do not overwrite each other, and a view shows a
+change with its next render:
+
+```python
+from openms_insight.core.user_annotations import annotation_key
+
+key = annotation_key(spectrum, state.get_all_selections())  # "spectrum-12"
+store.put(
+    [dataset, "spectrum"],
+    key,
+    {"kind": "label", "x": 1021.52, "y": 8.4e5, "text": "b7"},
+    author="assistant",
+)
+store.load([dataset, "spectrum"], key)["items"]  # everything marked there
+```
+
+An item has a `kind` (`label`, `note`, `vline`, `hline`, `range`, `box` or
+`view` for a note on the view), the positions its kind needs (`x`, `y`, `x1`,
+`y1`, in data coordinates), a `text` and optionally a `color` (`#rrggbb`). The
+store adds an `id`, the `author` and when it was made and changed.
+
 ### Using a clicked peak elsewhere (an XIC, say)
 
 A click on a LinePlot peak writes the `interactivity` columns of that peak to the state. Map an identifier to the x column to hand the m/z to the rest of the page, next to any id the click already selects:

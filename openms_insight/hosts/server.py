@@ -42,6 +42,7 @@ from ..core.panel import panel_args
 from ..core.payload import as_delta, hash_data
 from ..core.session import use_session_store
 from ..core.state import StateManager
+from ..core.user_annotations import ANNOTATION_EVENT, annotation_args, dispatch_event
 
 if TYPE_CHECKING:
     from starlette.applications import Starlette
@@ -95,6 +96,9 @@ class _Link:
     args: str | None = None
     # Row hashes of the delta tables sent, by data hash (core.payload.as_delta)
     versions: dict[str, Any] = field(default_factory=dict)
+    # Which of the view's annotation changes were handled
+    # (core.user_annotations.apply_annotation_event)
+    annotations: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -148,6 +152,9 @@ class InsightServer:
         state_args = getattr(component, "_state_args", None)
         if callable(state_args):
             args.update(state_args(state))
+        # What people marked on the data the view shows, and which of the view's
+        # own changes are kept
+        args.update(annotation_args(component, state, link.annotations))
         filters = getattr(component, "_filters", None) or {}
         args = view_args(component, args)
         args_json = json.dumps(args, sort_keys=True)
@@ -184,13 +191,15 @@ class InsightServer:
             "data": data,
         }
 
-    def _apply(self, view_id: str, message: dict[str, Any]) -> bool:
-        """Apply a select, event or annotate message; return whether views must
-        redraw."""
+    def _apply(self, view_id: str, message: dict[str, Any], link: _Link) -> bool:
+        """Apply a select, event or annotate message of the view on ``link``;
+        return whether views must redraw."""
         if message["type"] == "select":
             return StateManager().apply_changes(message["changes"], message["base"])
         if message["type"] == "event":
-            return bool(self._views[view_id].component._handle_event(message["event"]))
+            return dispatch_event(
+                self._views[view_id].component, message["event"], link.annotations
+            )
         if message["type"] == "annotate":
             annotations = decode_annotations(message["annotations"])
             return _store_component_annotations(view_id, annotations)
@@ -198,7 +207,18 @@ class InsightServer:
 
     # --- Transport ---------------------------------------------------------------
 
-    async def _send(self, session_id: str, session: _Session, view_id: str) -> None:
+    async def _send(
+        self,
+        session_id: str,
+        session: _Session,
+        view_id: str,
+        only_new: bool = False,
+    ) -> None:
+        """Send a view its render, or the selection if it holds the rest.
+
+        ``only_new``: nothing is sent to a view that would only get the
+        selection, for a change that altered none.
+        """
         link = session.links.get(view_id)
         if link is None:
             return
@@ -208,6 +228,8 @@ class InsightServer:
                 return validate_to_view(self._render(session_id, view_id, link))
 
         message = await asyncio.to_thread(render)
+        if only_new and message["type"] == "selection":
+            return
         await link.socket.send_text(json.dumps(message))
 
     async def _connect(self, socket: WebSocket) -> None:
@@ -241,11 +263,19 @@ class InsightServer:
 
                     def apply(message: dict[str, Any] = message) -> bool:
                         with use_session_store(session.store):
-                            return self._apply(view_id, message)
+                            return self._apply(view_id, message, link)
 
                     if await asyncio.to_thread(apply):
+                        # What a view marked alters no selection: only the views
+                        # it changes the arguments of are sent anything (the
+                        # view itself, which is told what is kept, and views
+                        # that show the same annotations)
+                        marked = (
+                            message["type"] == "event"
+                            and message["event"].get("type") == ANNOTATION_EVENT
+                        )
                         for other in list(session.links):
-                            await self._send(session_id, session, other)
+                            await self._send(session_id, session, other, marked)
         except Exception as err:  # disconnect or a closed socket
             if type(err).__name__ != "WebSocketDisconnect":
                 raise

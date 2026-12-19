@@ -29,6 +29,7 @@ from .core.image_format import IMAGE_FORMATS, get_image_format, set_image_format
 from .core.multi_select import ALL
 from .core.registry import get_component_class, register_component
 from .core.state import StateManager
+from .core.user_annotations import AnnotationStore, annotate_views
 
 # Streamlit host functions, imported on first use so that the engine imports
 # without Streamlit (ADR 0002).
@@ -36,6 +37,7 @@ _STREAMLIT_EXPORTS = (
     "clear_component_annotations",
     "defer_reruns",
     "get_component_annotations",
+    "save_pending_annotations",
 )
 
 
@@ -76,9 +78,12 @@ __all__ = [
     "ProteinStructureView",
     "OligomerTable",
     # Utilities
+    "AnnotationStore",
+    "annotate_views",
     "get_component_annotations",
     "clear_component_annotations",
     "defer_reruns",
+    "save_pending_annotations",
     "set_image_format",
     "get_image_format",
     "IMAGE_FORMATS",

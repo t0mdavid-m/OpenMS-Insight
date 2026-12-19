@@ -42,6 +42,7 @@
       </div>
       <div class="d-flex justify-end px-4 mb-4">
         <FullscreenButton />
+        <AnnotationButton />
         <div>
           <ImageScreenshot
             :element-id="sequencePartId"
@@ -630,6 +631,7 @@
 import HelpIcon from '@/components/common/HelpIcon.vue'
 import { defineComponent, toRaw, type PropType } from 'vue'
 import FullscreenButton from '@/components/FullscreenButton.vue'
+import AnnotationButton from '@/components/annotations/AnnotationButton.vue'
 import type { Theme } from '@/host'
 import { useStreamlitDataStore } from '@/stores/streamlit-data'
 import { useSelectionStore } from '@/stores/selection'
@@ -796,6 +798,7 @@ function sameModifications(a: ModificationData[], b: ModificationData[]): boolea
 export default defineComponent({
   name: 'ProteinSequenceView',
   components: {
+    AnnotationButton,
     FullscreenButton,
     HelpIcon,
     SequenceViewInformation,

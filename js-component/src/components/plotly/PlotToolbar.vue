@@ -143,6 +143,7 @@
 import { defineComponent, h, type PropType } from 'vue'
 import { useStreamlitDataStore } from '@/stores/streamlit-data'
 import { useSelectionStore } from '@/stores/selection'
+import { useAnnotationStore, type AnnotationMode } from '@/stores/annotations'
 import { stepperTools, type StepperArgs } from '@/utils/stepper'
 import { settingsTools, type SettingArgs } from '@/utils/settings'
 import ToolMenuSections from './ToolMenuSections.vue'
@@ -226,6 +227,7 @@ export default defineComponent({
     return {
       streamlitDataStore: useStreamlitDataStore(),
       selectionStore: useSelectionStore(),
+      annotationStore: useAnnotationStore(),
       helpText: useHelp(),
       ICONS,
       CARET,
@@ -274,9 +276,72 @@ export default defineComponent({
         },
       ]
     },
-    /** The component's tools with the stepper's buttons first, then its settings and full screen. */
+    /**
+     * Annotating, on every plot of a view whose engine keeps what is marked
+     * (stores/annotations.ts): what a click in the plot adds, and the list.
+     * A right-click on the plot offers the same where the pointer is.
+     */
+    annotationTools(): PlotTool[] {
+      const store = this.annotationStore
+      if (!store.enabled) return []
+      const kinds: Array<{ value: AnnotationMode; label: string }> = [
+        { value: 'label', label: 'Label a point' },
+        { value: 'note', label: 'Note' },
+        { value: 'vline', label: 'Vertical line' },
+        { value: 'hline', label: 'Horizontal line' },
+        { value: 'range', label: 'Range' },
+        { value: 'box', label: 'Box' },
+      ]
+      return [
+        {
+          id: 'annotations',
+          group: 'annotate',
+          icon: ICONS.comment,
+          label: 'Annotate',
+          short: 'Annotate',
+          help: 'mark the plot with clicks, or right-click it',
+          active: store.mode !== null,
+          count: store.items.length || undefined,
+          menu: [
+            {
+              kind: 'toggles',
+              label: 'Add with a click',
+              items: kinds.map((kind) => ({ ...kind, active: store.mode === kind.value })),
+              toggle: (value) => {
+                store.mode = store.mode === value ? null : (value as AnnotationMode)
+              },
+            },
+            {
+              kind: 'actions',
+              label: 'This view',
+              items: [{ value: 'list', label: 'Notes and list', count: store.items.length || undefined }],
+              run: () => {
+                store.panelOpen = true
+              },
+            },
+            {
+              kind: 'toggles',
+              label: 'Show',
+              items: [{ value: 'visible', label: 'In the plot', active: store.visible }],
+              toggle: () => {
+                store.visible = !store.visible
+                store.stamp++
+              },
+            },
+          ],
+          run: () => {},
+        },
+      ]
+    },
+    /** The component's tools with the stepper's buttons first, then annotating, its settings and full screen. */
     allTools(): PlotTool[] {
-      return [...this.stepperTools, ...this.tools, ...this.settingsTools, ...this.fullscreenTools]
+      return [
+        ...this.stepperTools,
+        ...this.tools,
+        ...this.annotationTools,
+        ...this.settingsTools,
+        ...this.fullscreenTools,
+      ]
     },
     groups(): Group[] {
       const all: PlotTool[] = [...this.plotlyButtons, ...this.allTools]
@@ -293,7 +358,9 @@ export default defineComponent({
     /** What a narrow toolbar keeps: tools that are on or hold something, and Reset. */
     pinned(): PlotTool[] {
       const keep = this.plotlyButtons.filter((tool) => tool.keep)
-      const on = this.tools.filter((tool) => tool.keep || tool.active || (tool.count ?? 0) > 0)
+      const on = [...this.tools, ...this.annotationTools].filter(
+        (tool) => tool.keep || tool.active || (tool.count ?? 0) > 0,
+      )
       return [...this.stepperTools, ...on, ...keep]
     },
     cssCustomProperties(): Record<string, string> {
@@ -313,6 +380,13 @@ export default defineComponent({
     },
     groups() {
       this.$nextTick(() => this.fit())
+    },
+    // The plot is clicked next, or the list opens: the menu makes room
+    'annotationStore.mode'(mode: AnnotationMode | null) {
+      if (mode) this.closeMenus()
+    },
+    'annotationStore.panelOpen'(open: boolean) {
+      if (open) this.closeMenus()
     },
   },
   mounted() {
@@ -380,6 +454,10 @@ export default defineComponent({
     choose(run: () => void): void {
       this.menuOpen = false
       run()
+    },
+    closeMenus(): void {
+      this.openTool = null
+      this.menuOpen = false
     },
     /** A tool with a menu opens or closes it; any other tool runs. */
     press(tool: PlotTool): void {

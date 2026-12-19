@@ -7,6 +7,10 @@
 Click a scan in the table: the spectrum below shows its peaks. With the views
 built as a library (npm run build-lib in js-component), the same views are also
 at http://127.0.0.1:8000/elements as <openms-insight-view> custom elements.
+
+Right-click the spectrum to annotate it (a label on a peak, a note, a line, a
+range). What is marked is kept per scan in the folder named below, so it is
+there again after a reload; an app keeps that folder with its data.
 """
 
 import sys
@@ -15,7 +19,7 @@ from pathlib import Path
 
 import polars as pl
 
-from openms_insight import LinePlot, Table
+from openms_insight import AnnotationStore, LinePlot, Table
 from openms_insight.hosts.server import InsightServer
 
 
@@ -29,6 +33,7 @@ def build(cache_path: str) -> InsightServer:
             "intensity": [5.0, 3, 8, 1, 4, 1, 9, 2, 12, 6, 7, 7, 3, 2, 10],
         }
     )
+    annotations = AnnotationStore(Path(cache_path) / "annotations")
     server = InsightServer(title="Spectra without Streamlit")
     server.add(
         "spectra",
@@ -49,7 +54,7 @@ def build(cache_path: str) -> InsightServer:
             filters={"spectrum": "scan_id"},
             x_column="mz",
             y_column="intensity",
-        ),
+        ).set_annotation_store(annotations, scope="spectrum"),
     )
     return server
 
@@ -57,6 +62,6 @@ def build(cache_path: str) -> InsightServer:
 if __name__ == "__main__":
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8000
     lib = Path(__file__).resolve().parent.parent / "js-component" / "lib"
-    build(tempfile.mkdtemp(prefix="openms_insight_example_")).run(
-        port=port, lib_dir=lib if lib.exists() else None
-    )
+    folder = tempfile.mkdtemp(prefix="openms_insight_example_")
+    print(f"Annotations are kept in {Path(folder) / 'annotations'}")
+    build(folder).run(port=port, lib_dir=lib if lib.exists() else None)

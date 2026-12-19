@@ -10,6 +10,7 @@
       :text="componentArgs.help"
       floating
     />
+    <AnnotationLayer />
     <component
       :is="currentComponent"
       :args="shownArgs"
@@ -30,8 +31,10 @@ import type { ComponentArgs, ComponentLayout } from './types/component'
 import { applyAppTheme } from './utils/appTheme'
 import { fullscreen, resizePlots, screenHeight } from './utils/fullscreen'
 import { registerView } from './utils/panel/framePanel'
+import AnnotationLayer from './components/annotations/AnnotationLayer.vue'
 import HelpIcon from './components/common/HelpIcon.vue'
 import InsightLoader from './components/common/InsightLoader.vue'
+import { useAnnotationStore } from './stores/annotations'
 
 // Height of the view with its data, measured; sent along with the next state
 let reportedFrameHeight = 0
@@ -74,6 +77,7 @@ const OligomerTable = view(() => import('./components/oligomer/OligomerTable.vue
 export default defineComponent({
   name: 'App',
   components: {
+    AnnotationLayer,
     HelpIcon,
     InsightLoader,
     TabulatorTable,
@@ -108,6 +112,18 @@ export default defineComponent({
         return a?.help && !inCard ? String(a.help) : ''
       },
       (text) => { helpState.text = text },
+      { immediate: true },
+    )
+
+    // What the user marked on the data shown comes with every render; a view
+    // without the argument cannot be annotated (stores/annotations.ts)
+    const annotationStore = useAnnotationStore()
+    watch(
+      () => {
+        const c = streamlitDataStore.args?.components
+        return c && c.length > 0 && c[0].length > 0 ? c[0][0].componentArgs?.annotations : undefined
+      },
+      (annotations) => annotationStore.adopt(annotations),
       { immediate: true },
     )
 
@@ -184,9 +200,18 @@ export default defineComponent({
         ? JSON.stringify(currentAnnotations.peak_id)
         : undefined
 
+      // What the user marked that the engine has not acknowledged goes with
+      // every value: a host that keeps only the last one (Streamlit) then loses
+      // none of it. Only changes no value carried yet are a reason to send one
+      const marked = annotationStore.outgoing()
+      const newlyMarked = marked !== null && marked.last > annotationStore.sent
+
       // Avoid duplicate sends for same counter+hash+annotations combination
       const event = streamlitDataStore.event
-      if (event === null && currentCounter === lastSentCounter && currentHash === lastSentHash && annotationsHash === lastSentAnnotationsHash) {
+      const nothingToTell = event === null && !newlyMarked
+      const sameAsSent =
+        currentCounter === lastSentCounter && currentHash === lastSentHash && annotationsHash === lastSentAnnotationsHash
+      if (nothingToTell && sameAsSent) {
         console.log('[App] sendStateToStreamlit: SKIPPED (duplicate)', {
           timestamp: Date.now(),
           counter: currentCounter,
@@ -212,7 +237,7 @@ export default defineComponent({
       // moved because Python's did, a view wrote back a value it already had, or
       // new data arrived): sending them back would only rerun the script, once
       // per component on the page.
-      if (event === null && reportsNothingNew && stateValues(plainState) === streamlitDataStore.lastPythonState) {
+      if (nothingToTell && reportsNothingNew && stateValues(plainState) === streamlitDataStore.lastPythonState) {
         console.log('[App] sendStateToStreamlit: SKIPPED (state is Python\'s)', {
           timestamp: Date.now(),
           counter: currentCounter,
@@ -253,9 +278,13 @@ export default defineComponent({
         plainState._event = JSON.parse(JSON.stringify(event))
         streamlitDataStore.event = null
       }
+      if (marked !== null) {
+        plainState._annotationChanges = JSON.parse(JSON.stringify({ client: marked.client, ops: marked.ops }))
+      }
       // The view's last height, so Python reserves it when the view is drawn again
       if (reportedFrameHeight > 0) plainState._frameHeight = reportedFrameHeight
       host.sendState(plainState)
+      if (marked !== null) annotationStore.handedOver(marked.last)
       console.log('[App] sendState CALLED')
     }
 
@@ -314,6 +343,11 @@ export default defineComponent({
         flushPendingState()
         sendStateToStreamlit()
       }
+    })
+    // And so does what the user marked on the view (stores/annotations.ts)
+    watch(() => annotationStore.sendTick, () => {
+      flushPendingState()
+      sendStateToStreamlit()
     })
 
     // Watch for height changes and update frame height

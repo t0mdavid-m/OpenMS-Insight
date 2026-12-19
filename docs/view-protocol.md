@@ -119,6 +119,54 @@ counting its own changes; the engine applies the change key by key
 view of the session, so a change from an older base never overwrites another
 view's keys.
 
+### User annotations
+
+What a user marks on a view (`core/user_annotations.py`) needs no message of
+its own. A view whose engine keeps annotations for it is sent the document of
+the data it shows as the view argument `annotations`, with every `render`:
+
+```ts
+interface AnnotationArgs {
+  key: string                        // the data shown, e.g. "spectrum-12"
+  place: string                      // where the engine keeps the view's documents
+  revision: number
+  items: AnnotationItem[]
+  ack?: { client: string; n: number; failed?: Array<[number, number, string]> }
+}
+interface AnnotationItem {
+  id: string
+  kind: 'label' | 'note' | 'vline' | 'hline' | 'range' | 'box' | 'view'
+  x?: number | string; y?: number | string; x1?: number | string; y1?: number | string
+  xref?: string; yref?: string       // axes other than the plot's first
+  text: string; color?: string
+  ax?: number; ay?: number           // a label's offset from its point (pixels)
+  author?: string; created?: string; updated?: string
+}
+```
+
+A change goes back in an `event` of type `annotations`. A view counts its
+changes from 1 and names itself with a random `client` id. Each change carries
+its number `n` and the `place` and `key` of the document it was made on (the
+view may show other data by the time the engine reads it):
+
+```ts
+{ type: 'annotations'; client: string;
+  ops: Array<{ n: number; place: string; key: string } &
+             ({ op: 'put'; item: AnnotationItem } | { op: 'remove'; id: string })> }
+```
+
+A view shows its own changes at once and sends **every change the engine has
+not acknowledged** with each value it sends, beside an action of its own if it
+has one (two `event` messages). A host that keeps only a view's last value
+(Streamlit) therefore loses none. The host keeps a small record per view, the
+last number it handled, applies only greater numbers, and sends the record
+back as `ack` with the next `render`: the view then stops sending what `n`
+covers. A change that could not be kept is acknowledged too, and listed in
+`failed` with its reason (the folder cannot be written, the component has been
+given the data of another `place`, the item is incomplete); the view takes back
+what it showed of it and tells the user. An `ack` for another `client` (the
+view that was there before a reload) settles nothing.
+
 ## Host to view
 
 Not engine messages, but part of the `Host` interface every view receives:
