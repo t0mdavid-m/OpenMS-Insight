@@ -54,6 +54,7 @@ named `path/to/file.py:attribute` or `module:attribute`:
 ```python
 from openms_insight.hosts.server import InsightServer
 
+
 def app() -> InsightServer:
     server = InsightServer(title="Spectra")
     server.add("spectra", spectra_table, height=300)
