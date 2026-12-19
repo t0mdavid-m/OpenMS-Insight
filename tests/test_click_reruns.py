@@ -97,6 +97,37 @@ def test_annotations_rerun_only_when_someone_reads_them(rerun, vue, temp_cache_d
     assert rerun.call_count == before + 1
 
 
+def test_annotations_reach_a_reader_drawn_before_their_view(
+    rerun, vue, mock_streamlit, temp_cache_dir
+):
+    """Annotations a view sent are stored before the first view of the next run
+    draws, so a component that reads them, drawn before or after that view, gets
+    the new ones in that run, without a rerun."""
+    ctx = SimpleNamespace(cursors={}, fragment_ids_this_run=None)
+    state = StateManager(session_key="annotations_first")
+    table = _filtered_table(temp_cache_dir)
+    state.set_selection("scan", 1)
+    annotations = {
+        "peak_id": [1, 2],
+        "highlight_color": ["red"] * 2,
+        "annotation": ["b2", "y3"],
+    }
+    with patch("streamlit.runtime.scriptrunner.get_script_run_ctx", return_value=ctx):
+        assert get_component_annotations("rows") is None  # a reader
+        _render(table, state, "rows")
+        before = rerun.call_count
+
+        # The view sends annotations: Streamlit starts a run with its value
+        vue.return_value = value(annotate("rows", annotations))
+        mock_streamlit["rows"] = vue.return_value
+        ctx.cursors = {}
+        read = get_component_annotations("rows")  # drawn before the view
+        _render(table, state, "rows")
+
+    assert read is not None and read["annotation"].to_list() == ["b2", "y3"]
+    assert rerun.call_count == before
+
+
 def _runs(state):
     ctx = SimpleNamespace(cursors={})
     return ctx, (
