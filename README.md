@@ -1131,6 +1131,28 @@ and shows them again whenever it is selected, in any session and on any
 computer that has the folder. Keep the folder with the data, in the workspace
 for example, and a shared or reloaded workspace shows the same annotations.
 
+**A whole page at once.** A page that draws many components names the place
+once, with `annotate_views`, and every view drawn inside can be annotated:
+
+```python
+from openms_insight import AnnotationStore, annotate_views
+
+with annotate_views(AnnotationStore(workspace / "annotations"), scope=[dataset]):
+    for name, draw in panels.items():
+        with annotate_views(
+            scope=name
+        ):  # annotations/<dataset>/<name>/LinePlot/<key>.json
+            draw()
+```
+
+A block without a store continues the one around it and adds its `scope`.
+Inside, a view is filed under its component type (`LinePlot`; a second line
+plot of the same block is `LinePlot_2`, in the order drawn), so give each panel
+a block of its own, named by what it shows: views of the same data then share
+their marks wherever the page draws them. A component with a store of its own
+keeps it, and `set_annotation_store(False)` leaves one out. In an `st.fragment`,
+open the block inside the fragment, so it is there when the fragment runs alone.
+
 A mark is sent to Python the moment it is made and is kept before the page is
 drawn again, also when that takes a while or draws another view by then. Should
 it not be kept (the folder cannot be written, the app has given the component

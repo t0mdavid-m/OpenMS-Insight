@@ -176,13 +176,13 @@ class RenderOptions:
     _own_render_options: tuple[str, ...] = ()
 
     #: Where what people mark on the view is kept (core/user_annotations.py)
-    _annotation_store: AnnotationStore | None = None
+    _annotation_store: AnnotationStore | bool | None = None
     _annotation_scope: Any = None
     _annotation_author: str | None = None
 
     def set_annotation_store(
         self: _Component,
-        store: AnnotationStore | str | os.PathLike[str] | None,
+        store: AnnotationStore | str | os.PathLike[str] | bool | None,
         scope: Any = None,
         author: str | None = None,
     ) -> _Component:
@@ -198,15 +198,18 @@ class RenderOptions:
         run. It is not part of the cache configuration.
 
         Args:
-            store: An ``AnnotationStore``, or the folder of one. ``None``
-                switches annotating off.
+            store: An ``AnnotationStore``, or the folder of one. ``None``:
+                no store of its own, so the view is annotated only where it is
+                drawn inside ``annotate_views``. ``False``: not there either.
             scope: The folder inside the store for this view: a name or a list
                 of names, e.g. ``[dataset, "spectrum"]``. Views given the same
                 scope share their annotations. Default: the cache id.
             author: Who is marking, stored with each new item (default
                 ``"user"``).
         """
-        if store is not None and not isinstance(store, AnnotationStore):
+        if store is True:
+            raise ValueError("set_annotation_store: name a store or its folder")
+        if store and not isinstance(store, AnnotationStore):
             store = AnnotationStore(store)
         self._annotation_store = store
         self._annotation_scope = scope

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import gc
 import json
 import threading
 from types import SimpleNamespace
@@ -18,6 +19,7 @@ from openms_insight import (
     SequenceView,
     StateManager,
     Table,
+    annotate_views,
     defer_reruns,
     save_pending_annotations,
 )
@@ -28,6 +30,7 @@ from openms_insight.core.user_annotations import (
     annotation_args,
     annotation_key,
     annotation_place,
+    annotation_target,
     apply_annotation_event,
     apply_ops,
     clean_item,
@@ -722,6 +725,9 @@ def test_set_annotation_store_takes_a_store_or_its_folder(
     store = AnnotationStore(tmp_path)
     assert table.set_annotation_store(store)._annotation_store is store
     assert table.set_annotation_store(None)._annotation_store is None
+    assert table.set_annotation_store(False)._annotation_store is False
+    with pytest.raises(ValueError):
+        table.set_annotation_store(True)
 
 
 def test_the_store_is_no_part_of_the_cache(mock_streamlit, temp_cache_dir, tmp_path):
@@ -738,6 +744,95 @@ def test_every_component_can_keep_annotations():
     assert SequenceView._annotation_store is None
     assert callable(SequenceView.set_annotation_store)
     assert callable(LinePlot.set_annotation_store)
+
+
+# --- Views annotated by the block they are drawn in -----------------------------------
+
+
+class Plot:
+    """Stands in for a component without filters."""
+
+    _filters: dict = {}
+    _filter_defaults: dict = {}
+
+
+class Grid(Plot):
+    pass
+
+
+def test_a_view_drawn_in_a_block_is_annotated(tmp_path):
+    store = AnnotationStore(tmp_path)
+    plot = Plot()
+    assert annotation_args(plot, {}) == {}
+
+    with annotate_views(store, scope=["run1"], author="tom"):
+        with annotate_views(scope="spectrum"):
+            sent = annotation_args(plot, {})["annotations"]
+            event = changes("v1", (1, sent["place"], "all", put(LABEL)))
+            assert dispatch_event(plot, event, {}) is True
+        # Outside the inner block the same component is another view
+        assert annotation_target(plot)[1] == ["run1", "Plot"]
+
+    assert sent["place"] == annotation_place(store, ["run1", "spectrum", "Plot"])
+    kept = store.load(["run1", "spectrum", "Plot"], "all")["items"]
+    assert [(item["id"], item["author"]) for item in kept] == [("a1", "tom")]
+    assert (tmp_path / "run1" / "spectrum" / "Plot" / "all.json").is_file()
+    # After the block nothing is annotated any more
+    assert annotation_args(plot, {}) == {} and annotation_target(plot) is None
+
+
+def test_views_of_a_block_are_told_apart_by_type_and_order(tmp_path):
+    with annotate_views(tmp_path, scope="cell"):
+        first, grid, second = Plot(), Grid(), Plot()
+        scopes = [annotation_target(view)[1] for view in (first, grid, second, first)]
+        assert scopes == [
+            ["cell", "Plot"],
+            ["cell", "Grid"],
+            ["cell", "Plot_2"],
+            ["cell", "Plot"],
+        ]
+
+    # A component that is gone does not hand its name to the next one made
+    with annotate_views(tmp_path, scope="cell"):
+        gone = Plot()
+        assert annotation_target(gone)[1] == ["cell", "Plot"]
+        del gone
+        gc.collect()
+        assert annotation_target(Plot())[1] == ["cell", "Plot_2"]
+
+
+def test_a_block_without_a_store_continues_the_one_around_it(tmp_path):
+    plot = Plot()
+    with annotate_views(scope="alone"):
+        assert annotation_target(plot) is None
+
+    store = AnnotationStore(tmp_path)
+    with annotate_views(store, scope="run1", author="tom"):
+        with annotate_views(scope=["a", "b"]):
+            assert annotation_target(plot) == (store, ["run1", "a", "b", "Plot"], "tom")
+        with annotate_views(scope="c", author="assistant"):
+            assert annotation_target(plot)[2] == "assistant"
+        # A store names a place of its own, whatever is around it
+        with annotate_views(tmp_path / "other", scope="d"):
+            other, scope, author = annotation_target(plot)
+            assert other.folder == tmp_path / "other"
+            assert (scope, author) == (["d", "Plot"], None)
+
+
+def test_a_components_own_store_counts_before_the_block(
+    mock_streamlit, temp_cache_dir, tmp_path
+):
+    table = _table(temp_cache_dir)
+    own = AnnotationStore(tmp_path / "own")
+
+    with annotate_views(tmp_path / "block", scope="run1"):
+        assert annotation_target(table)[1] == ["run1", "Table"]
+        table.set_annotation_store(own, scope="mine", author="tom")
+        assert annotation_target(table) == (own, "mine", "tom")
+        # Left out of the block
+        table.set_annotation_store(False)
+        assert annotation_target(table) is None
+        assert annotation_args(table, {}) == {}
 
 
 # --- The Streamlit host ---------------------------------------------------------
@@ -969,6 +1064,37 @@ def test_a_page_without_annotated_views_keeps_what_is_pending(
     with defer_reruns():
         pass
     assert store.load("rows", "all")["revision"] == 2
+
+
+def test_streamlit_annotates_what_is_drawn_in_a_block(
+    rerun, vue, mock_streamlit, temp_cache_dir, tmp_path
+):
+    state = StateManager(session_key="block")
+    table = _table(temp_cache_dir)
+    for _ in range(2):
+        with annotate_views(tmp_path, scope=["run1", "rows"], author="tom"):
+            _draw(table, state)
+    store = AnnotationStore(tmp_path)
+    scope = ["run1", "rows", "Table"]
+    sent = _annotations(vue)
+    assert sent["place"] == annotation_place(store, scope)
+
+    # What the view sends is kept where it was drawn, also when the next run
+    # reads it before it gets to the block
+    event = changes("v1", (1, sent["place"], "all", put(LABEL)))
+    _arrives(mock_streamlit, vue, "rows", _event("rows", event))
+    save_pending_annotations()
+    kept = store.load(scope, "all")["items"]
+    assert [(item["id"], item["author"]) for item in kept] == [("a1", "tom")]
+
+    with annotate_views(tmp_path, scope=["run1", "rows"]):
+        _draw(table, state)
+    assert _annotations(vue)["ack"] == {"client": "v1", "n": 1}
+
+    # Drawn outside any block, the view is annotated no more
+    _draw(table, state)
+    assert _annotations(vue) is None
+    assert "rows" not in mock_streamlit[bridge._ANNOTATED_KEY]
 
 
 def test_streamlit_reads_the_views_values_once_per_run(

@@ -38,7 +38,7 @@ from ..core.payload import (
 from ..core.user_annotations import (
     ANNOTATION_EVENT,
     annotation_args,
-    annotation_scope,
+    annotation_target,
     apply_annotation_event,
     dispatch_event,
 )
@@ -970,9 +970,9 @@ def _save_annotations_once() -> None:
 def _annotation_record(key: str, component: Any) -> dict[str, Any] | None:
     """Note where the component under ``key`` keeps annotations, for the next
     run's ``save_pending_annotations()``; return what is kept of its view's
-    changes (None for a component without a store)."""
-    store = getattr(component, "_annotation_store", None)
-    if store is None:
+    changes (None for a component that keeps no annotations)."""
+    target = annotation_target(component)
+    if target is None:
         if key in st.session_state.get(_ANNOTATED_KEY, ()):
             for name in (
                 _ANNOTATED_KEY,
@@ -981,11 +981,7 @@ def _annotation_record(key: str, component: Any) -> dict[str, Any] | None:
             ):
                 st.session_state.get(name, {}).pop(key, None)
         return None
-    st.session_state.setdefault(_ANNOTATED_KEY, {})[key] = (
-        store,
-        annotation_scope(component),
-        getattr(component, "_annotation_author", None),
-    )
+    st.session_state.setdefault(_ANNOTATED_KEY, {})[key] = target
     return st.session_state.setdefault(_ANNOTATION_RECORDS_KEY, {}).setdefault(key, {})
 
 

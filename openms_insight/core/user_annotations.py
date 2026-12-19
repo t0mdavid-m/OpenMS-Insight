@@ -44,6 +44,8 @@ import time
 import uuid
 from collections.abc import Iterator, Mapping, MutableMapping, Sequence
 from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -457,12 +459,116 @@ def annotation_key(component: Any, state: Mapping[str, Any]) -> str:
 
 
 def annotation_scope(component: Any) -> Any:
-    """The scope a component's documents go to: the one it was given, else its
-    cache id."""
+    """The scope the documents of a component with a store of its own go to:
+    the one it was given, else its cache id."""
     scope = getattr(component, "_annotation_scope", None)
     if scope:
         return scope
     return getattr(component, "_cache_id", None) or type(component).__name__
+
+
+@dataclass
+class _Annotating:
+    """One ``annotate_views`` block: where the views drawn in it keep annotations."""
+
+    store: AnnotationStore
+    scope: tuple[Any, ...]
+    author: str | None
+    # The components drawn in the block, by id, each with the name it has here.
+    # They are held so that no later component gets the id, and so the name, of
+    # one that is gone
+    drawn: dict[int, tuple[Any, str]] = field(default_factory=dict)
+    counts: dict[str, int] = field(default_factory=dict)
+
+    def name(self, component: Any) -> str:
+        known = self.drawn.get(id(component))
+        if known is not None:
+            return known[1]
+        kind = type(component).__name__
+        count = self.counts[kind] = self.counts.get(kind, 0) + 1
+        name = kind if count == 1 else f"{kind}_{count}"
+        self.drawn[id(component)] = (component, name)
+        return name
+
+
+_ANNOTATING: ContextVar[_Annotating | None] = ContextVar(
+    "openms_insight_annotating", default=None
+)
+
+
+@contextmanager
+def annotate_views(
+    store: AnnotationStore | str | os.PathLike[str] | None = None,
+    scope: Any = None,
+    author: str | None = None,
+) -> Iterator[None]:
+    """Let every view drawn inside the block be annotated.
+
+    For a page that draws many components and wants all of them annotated,
+    without ``set_annotation_store`` on each::
+
+        with annotate_views(AnnotationStore(workspace / "annotations"), scope=[dataset]):
+            for name, draw in panels.items():
+                with annotate_views(scope=name):  # the panel's folder
+                    draw()
+
+    A view drawn inside keeps its annotations in ``store`` under the block's
+    ``scope`` and its own component type (``LinePlot``; a second line plot of
+    the same block is ``LinePlot_2``, in the order drawn), so name the block by
+    what it shows and views of the same data share their marks wherever the
+    page draws them. A component given a store of its own keeps that one;
+    ``set_annotation_store(False)`` leaves a component out.
+
+    Args:
+        store: An ``AnnotationStore``, or the folder of one. Without one the
+            block continues the enclosing block: ``scope`` is added to its
+            scope (outside any block nothing happens).
+        scope: A name or a list of names: the folder inside the store.
+        author: Who is marking (default: the enclosing block's, else
+            ``"user"``).
+    """
+    outer = _ANNOTATING.get()
+    if scope is None:
+        parts: tuple[Any, ...] = ()
+    elif isinstance(scope, (list, tuple)):
+        parts = tuple(scope)
+    else:
+        parts = (scope,)
+    if store is None:
+        if outer is None:
+            yield
+            return
+        inner = _Annotating(outer.store, (*outer.scope, *parts), author or outer.author)
+    else:
+        if not isinstance(store, AnnotationStore):
+            store = AnnotationStore(store)
+        inner = _Annotating(store, parts, author)
+    token = _ANNOTATING.set(inner)
+    try:
+        yield
+    finally:
+        _ANNOTATING.reset(token)
+
+
+def annotation_target(
+    component: Any,
+) -> tuple[AnnotationStore, Any, str | None] | None:
+    """Where the view of ``component`` keeps annotations: the store, the scope
+    and who is marking. None for a view that keeps none.
+
+    A store given to the component counts first, then the ``annotate_views``
+    block it is drawn in.
+    """
+    store = getattr(component, "_annotation_store", None)
+    if store is False:
+        return None
+    if store is not None:
+        author = getattr(component, "_annotation_author", None)
+        return store, annotation_scope(component), author
+    block = _ANNOTATING.get()
+    if block is None:
+        return None
+    return block.store, [*block.scope, block.name(component)], block.author
 
 
 def annotation_place(store: AnnotationStore, scope: Any) -> str:
@@ -489,10 +595,10 @@ def annotation_args(
     ``apply_annotation_event``); with it the argument says which of them the
     engine has handled (``ack``).
     """
-    store = getattr(component, "_annotation_store", None)
-    if store is None:
+    target = annotation_target(component)
+    if target is None:
         return {}
-    scope = annotation_scope(component)
+    store, scope, _ = target
     key = annotation_key(component, state)
     doc = store.load(scope, key)
     args: dict[str, Any] = {
@@ -658,15 +764,9 @@ def dispatch_event(
     (``_handle_event``).
     """
     if isinstance(event, Mapping) and event.get("type") == ANNOTATION_EVENT:
-        store = getattr(component, "_annotation_store", None)
-        if store is None:
+        target = annotation_target(component)
+        if target is None:
             return False
-        return apply_annotation_event(
-            store,
-            annotation_scope(component),
-            getattr(component, "_annotation_author", None),
-            event,
-            {} if record is None else record,
-        )
+        return apply_annotation_event(*target, event, {} if record is None else record)
     handler = getattr(component, "_handle_event", None)
     return bool(handler(event)) if callable(handler) else False
