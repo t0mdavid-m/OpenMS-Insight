@@ -1709,7 +1709,7 @@ class TestFragmentSettings:
 
         source = (
             Path(__file__).parents[1]
-            / "js-component/src/components/protein/fragment-ions.ts"
+            / "js/packages/views/src/components/protein/fragment-ions.ts"
         ).read_text(encoding="utf-8")
         for method, ions in FRAGMENTATION_METHODS.items():
             label = method.replace("/", " / ")
