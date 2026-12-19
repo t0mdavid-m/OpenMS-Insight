@@ -23,6 +23,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from openms_insight.hosts.desktop import split_spec
+
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 BINARIES = HERE.parent / "src-tauri" / "binaries"
@@ -75,7 +77,7 @@ def main() -> int:
     parser.add_argument("--target", help="Rust target triple (default: rustc's host)")
     args = parser.parse_args()
 
-    location, _, attribute = args.app.partition(":")
+    location, attribute = split_spec(args.app)
     app_file = Path(location).resolve()
     if app_file.suffix != ".py" or not app_file.is_file():
         raise SystemExit(f"Not a Python file: {app_file}")

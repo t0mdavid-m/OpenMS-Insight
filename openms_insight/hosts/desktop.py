@@ -93,9 +93,18 @@ class LocalOnly:
 # --- Loading the app -------------------------------------------------------------
 
 
+def split_spec(spec: str) -> tuple[str, str]:
+    """``(location, attribute)`` of ``location[:attribute]``; a Windows path
+    keeps its drive letter (``C:\\apps\\app.py:app``)."""
+    location, colon, attribute = spec.rpartition(":")
+    if not colon or not attribute.isidentifier():
+        return spec, ""
+    return location, attribute
+
+
 def load_target(spec: str) -> Target:
     """The ``InsightServer`` (or its factory) that ``spec`` names."""
-    location, _, attribute = spec.partition(":")
+    location, attribute = split_spec(spec)
     attribute = attribute or "app"
     if location.endswith(".py") or os.sep in location or "/" in location:
         path = Path(location).resolve()

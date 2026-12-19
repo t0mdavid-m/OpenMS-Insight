@@ -137,6 +137,16 @@ def test_load_target_from_a_file(app_file):
     assert desktop.load_target(str(app_file)).__name__ == "app"
 
 
+def test_split_spec_keeps_a_drive_letter():
+    assert desktop.split_spec(r"C:\apps\app.py:build") == (
+        r"C:\apps\app.py",
+        "build",
+    )
+    assert desktop.split_spec(r"C:\apps\app.py") == (r"C:\apps\app.py", "")
+    assert desktop.split_spec("pkg.module:app") == ("pkg.module", "app")
+    assert desktop.split_spec("pkg.module") == ("pkg.module", "")
+
+
 def test_load_target_from_a_module():
     target = desktop.load_target("openms_insight.hosts.server:InsightServer")
     assert target is InsightServer
