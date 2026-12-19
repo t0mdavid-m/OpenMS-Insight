@@ -19,6 +19,16 @@ from typing import Any
 
 SessionStore = MutableMapping[str, Any]
 
+# Streamlit is an optional dependency (the ``streamlit`` extra): raised in place
+# of a bare ModuleNotFoundError wherever the code needs it.
+STREAMLIT_MISSING = (
+    "Drawing components in a Streamlit app needs Streamlit, which is an optional "
+    'dependency of openms-insight: pip install "openms-insight[streamlit]". '
+    "Without Streamlit, serve the components with openms_insight.hosts.server "
+    "(the server extra), or make a session store current with "
+    "openms_insight.core.session.use_session_store."
+)
+
 _current: contextvars.ContextVar[SessionStore | None] = contextvars.ContextVar(
     "openms_insight_session_store", default=None
 )
@@ -38,7 +48,10 @@ def get_session_store() -> SessionStore:
     store = _current.get()
     if store is not None:
         return store
-    import streamlit as st
+    try:
+        import streamlit as st
+    except ImportError as e:
+        raise ImportError(STREAMLIT_MISSING) from e
 
     return st.session_state
 
