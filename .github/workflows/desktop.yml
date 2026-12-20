@@ -81,7 +81,7 @@ jobs:
 
       - name: The frozen engine serves
         run: |
-          sidecar=$(ls desktop/src-tauri/binaries/openms-insight-server-*)
+          sidecar=$(ls desktop/src-tauri/engine/openms-insight-server*)
           "$sidecar" > ready.txt 2> sidecar.log &
           pid=$!
           for _ in $(seq 1 120); do
@@ -94,6 +94,19 @@ jobs:
           curl -sf "$url" | grep -q 'data-view="spectra"'
           curl -sf "${url}view/index.html" > /dev/null
           kill $pid || true
+          # Started again, it serves at once: no unpacking, caches kept
+          OPENMS_INSIGHT_DATA="$RUNNER_TEMP/insight-data" python - "$sidecar" <<'EOF'
+          import subprocess, sys, time
+          for run in range(3):
+              start = time.monotonic()
+              engine = subprocess.Popen([sys.argv[1]], stdout=subprocess.PIPE, text=True)
+              for line in engine.stdout:
+                  if line.startswith("OPENMS_INSIGHT_READY "):
+                      break
+              print(f"run {run + 1}: ready after {time.monotonic() - start:.2f} s")
+              engine.kill()
+              engine.wait()
+          EOF
 
       - name: Bundle the desktop app
         run: |

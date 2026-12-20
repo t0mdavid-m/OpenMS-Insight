@@ -1,5 +1,5 @@
 node_modules/
 src-tauri/target/
 src-tauri/gen/schemas/
-src-tauri/binaries/
+src-tauri/engine/
 sidecar/build/

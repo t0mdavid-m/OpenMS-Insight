@@ -10,14 +10,14 @@ nothing in the views knows it runs in a desktop app.
 desktop/
   src-tauri/       the shell (Rust): window, child process, downloads, links
   ui/index.html    what the window shows while the engine starts, or why it stopped
-  sidecar/build.py freezes an app's engine into one executable for the installer
+  sidecar/build.py freezes an app's engine into a folder for the installer
 ```
 
 ## How it runs
 
 1. The shell opens its window on `ui/index.html` (the views' spectrum loader).
 2. It starts `python -m openms_insight.hosts.desktop APP --exit-with-stdin`, or
-   the frozen engine that ships next to it.
+   the frozen engine that ships in the app's resources.
 3. The engine binds 127.0.0.1 on a free port and, once it listens, prints
    `OPENMS_INSIGHT_READY {"url": ..., "title": ...}`.
 4. The shell loads that URL in the window and takes the app's title.
@@ -84,12 +84,34 @@ cd desktop && npm run build
 ```
 
 `sidecar/build.py` freezes the app and the engine, with the views' bundle, into
-`src-tauri/binaries/openms-insight-server-<target>`; `npm run build` runs
-`tauri build` with `tauri.bundle.conf.json`, which adds that executable to the
-bundle. The installers land in `src-tauri/target/release/bundle/`. The
+the folder `src-tauri/engine/` (Streamlit left out); `npm run build` runs
+`tauri build` with `tauri.bundle.conf.json`, which ships that folder as the
+app's resources. The installers land in `src-tauri/target/release/bundle/`. The
 [Desktop workflow](../.github/workflows/desktop.yml) builds them for Linux,
 macOS and Windows on every change to `desktop/` or the hosts.
 
-The frozen engine of the example is about 220 MB (Polars, SciPy, scikit-learn,
-PyArrow), and starts in about five seconds, most of it unpacking. The
-installers are not signed.
+## Startup
+
+Measured on Linux, from launch to a drawn table in the window, warm disk:
+
+| | Launch to table |
+|---|---|
+| Engine as one self-extracting file (before) | 4.4 s |
+| Engine as a folder in the resources | 1.5 s |
+| Plain Python, for comparison | 1.4 s |
+
+A single-file engine unpacks itself into a temporary folder on every launch
+(about 3 s here, and longer where a virus scanner checks each unpacked file),
+so the engine ships as a folder, unpacked once by the installer. It now starts
+in about 0.65 s; the rest is the window and the views. The page of iframes and
+the single-document `/elements` page took the same time in the window, so the
+app keeps the iframes.
+
+An installed app keeps its caches in its data folder, one per app version
+(`OPENMS_INSIGHT_DATA`, read by `openms_insight.hosts.desktop.data_dir`), so only
+the first launch of a version preprocesses. An app opts in by building its
+components with `cache_path=data_dir("name")`, as `examples/server_app.py`
+does; outside an installed app `data_dir` is a new temporary folder.
+
+The example's engine folder is about 600 MB unpacked (Polars and PyArrow are
+about 160 MB each), about 290 MB as a `.deb`. The installers are not signed.

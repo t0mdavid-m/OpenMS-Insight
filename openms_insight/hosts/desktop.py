@@ -22,7 +22,8 @@ Run an app the way the shell does::
 
 The app is ``module:attribute`` or ``path/to/file.py:attribute``; the
 attribute is an ``InsightServer`` or a function without arguments that returns
-one (default attribute: ``app``). Needs the ``server`` extra.
+one (default attribute: ``app``). An app keeps its caches in ``data_dir()``.
+Needs the ``server`` extra.
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ import json
 import os
 import socket
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Callable
@@ -136,6 +138,28 @@ def resolve(target: Target) -> InsightServer:
     if not isinstance(server, InsightServer):
         raise SystemExit(f"Expected an InsightServer, got {type(server).__name__}")
     return server
+
+
+# --- Where an app keeps its caches ------------------------------------------------
+
+DATA_ENV = "OPENMS_INSIGHT_DATA"
+
+
+def data_dir(name: str) -> Path:
+    """A folder for an app's caches that lasts from one launch to the next.
+
+    The installed desktop app sets ``OPENMS_INSIGHT_DATA`` to its own data
+    folder, one per app version, so only the first launch of a version builds
+    the caches. Elsewhere (``python -m openms_insight.hosts.desktop``, a
+    development build) this is a new temporary folder, so changed data is
+    never read from an old cache.
+    """
+    root = os.environ.get(DATA_ENV)
+    if not root:
+        return Path(tempfile.mkdtemp(prefix=f"openms_insight_{name}_"))
+    path = Path(root) / name
+    path.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 # --- Serving ---------------------------------------------------------------------

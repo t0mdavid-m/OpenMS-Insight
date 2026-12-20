@@ -1,5 +1,5 @@
 //! The engine as a child process: `python -m openms_insight.hosts.desktop`, or
-//! the same frozen into one executable that ships next to the shell.
+//! the same frozen into a folder that ships in the app's resources.
 //!
 //! The child prints `OPENMS_INSIGHT_READY {"url": ..., "title": ...}` once it
 //! listens, and exits when its stdin closes, so it stops with the shell even
@@ -17,8 +17,8 @@ use std::thread;
 use serde::Deserialize;
 
 const READY: &str = "OPENMS_INSIGHT_READY ";
-/// The bundled engine, next to the shell's executable (Tauri `externalBin`).
-const BUNDLED: &str = "openms-insight-server";
+/// The bundled engine: a folder in the app's resources (desktop/sidecar/build.py).
+const BUNDLED: &str = "engine/openms-insight-server";
 /// Lines of the child's stderr kept to show when it fails.
 const LOG_LINES: usize = 80;
 
@@ -40,8 +40,13 @@ pub struct Exit {
 pub enum Launch {
     /// `python -m openms_insight.hosts.desktop APP [options]`
     Python { python: String, args: Vec<String> },
-    /// The frozen engine, with its app built in.
-    Bundled { path: PathBuf, args: Vec<String> },
+    /// The frozen engine, with its app built in, and the folder it keeps
+    /// its caches in (`OPENMS_INSIGHT_DATA`, `hosts.desktop.data_dir`).
+    Bundled {
+        path: PathBuf,
+        args: Vec<String>,
+        data: Option<PathBuf>,
+    },
 }
 
 impl Launch {
@@ -50,12 +55,13 @@ impl Launch {
     /// 1. an app named on the command line or in `OPENMS_INSIGHT_APP`
     ///    (`module:attribute` or `file.py:attribute`), run with
     ///    `OPENMS_INSIGHT_PYTHON` (default `python3`, `python` on Windows);
-    /// 2. the bundled engine, in a packaged app;
+    /// 2. the bundled engine in `resources`, in a packaged app, keeping its
+    ///    caches in `data`;
     /// 3. in a debug build, the repository's `examples/server_app.py`.
     ///
     /// Further command-line arguments (`--elements`, `--lib DIR`) go to the
     /// engine.
-    pub fn resolve() -> Result<Self, String> {
+    pub fn resolve(resources: Option<PathBuf>, data: Option<PathBuf>) -> Result<Self, String> {
         let mut args: Vec<String> = std::env::args()
             .skip(1)
             // macOS before 10.9 added a process serial number to apps it opened
@@ -83,8 +89,8 @@ impl Launch {
                 args,
             });
         }
-        if let Some(path) = bundled() {
-            return Ok(Launch::Bundled { path, args });
+        if let Some(path) = resources.and_then(bundled) {
+            return Ok(Launch::Bundled { path, args, data });
         }
         if cfg!(debug_assertions) {
             let example =
@@ -129,9 +135,12 @@ impl Launch {
                 c.args(["-m", "openms_insight.hosts.desktop"]).args(args);
                 c
             }
-            Launch::Bundled { path, args } => {
+            Launch::Bundled { path, args, data } => {
                 let mut c = Command::new(path);
                 c.args(args);
+                if let Some(data) = data {
+                    c.env("OPENMS_INSIGHT_DATA", data);
+                }
                 c
             }
         };
@@ -151,11 +160,8 @@ impl Launch {
     }
 }
 
-fn bundled() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let path = exe
-        .parent()?
-        .join(format!("{BUNDLED}{}", std::env::consts::EXE_SUFFIX));
+fn bundled(resources: PathBuf) -> Option<PathBuf> {
+    let path = resources.join(format!("{BUNDLED}{}", std::env::consts::EXE_SUFFIX));
     path.is_file().then_some(path)
 }
 

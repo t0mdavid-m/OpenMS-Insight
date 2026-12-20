@@ -117,7 +117,13 @@ fn main() {
             }
             let window = open_window(app.handle())?;
             let handle = app.handle().clone();
-            let launch = sidecar::Launch::resolve().map_err(|e| e.to_string());
+            // Caches last per app version, so a new version never reads an
+            // old version's caches
+            let version = app.package_info().version.to_string();
+            let data = app.path().app_local_data_dir().ok();
+            let data = data.map(|d| d.join(format!("engine-{version}")));
+            let resources = app.path().resource_dir().ok();
+            let launch = sidecar::Launch::resolve(resources, data).map_err(|e| e.to_string());
             std::thread::spawn(move || start_server(handle, window, launch));
             Ok(())
         })

@@ -171,6 +171,19 @@ def test_missing_app_is_a_clear_error(tmp_path):
         desktop.load_target("openms_insight.hosts.server:nope")
 
 
+def test_data_dir_lasts_where_the_shell_says(tmp_path, monkeypatch):
+    monkeypatch.setenv(desktop.DATA_ENV, str(tmp_path / "data"))
+    first = desktop.data_dir("example")
+    assert first == tmp_path / "data" / "example" and first.is_dir()
+    assert desktop.data_dir("example") == first
+
+
+def test_data_dir_is_new_without_the_shell(monkeypatch):
+    monkeypatch.delenv(desktop.DATA_ENV, raising=False)
+    first, second = desktop.data_dir("example"), desktop.data_dir("example")
+    assert first.is_dir() and second.is_dir() and first != second
+
+
 def test_elements_page_needs_the_library():
     with pytest.raises(SystemExit, match="--elements needs --lib"):
         desktop.serve(InsightServer(), elements=True)

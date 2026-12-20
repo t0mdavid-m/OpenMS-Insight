@@ -59,8 +59,11 @@ def build(cache_path: str) -> InsightServer:
 
 
 def app() -> InsightServer:
-    """The app with its caches in a new temporary folder (for the desktop shell)."""
-    return build(tempfile.mkdtemp(prefix="openms_insight_example_"))
+    """The app for the desktop shell, with its caches where the shell keeps
+    them (a temporary folder outside an installed app)."""
+    from openms_insight.hosts.desktop import data_dir
+
+    return build(str(data_dir("example")))
 
 
 if __name__ == "__main__":

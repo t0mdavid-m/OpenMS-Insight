@@ -3,13 +3,19 @@
     python desktop/sidecar/build.py [APP]       # default: examples/server_app.py:app
 
 APP is ``path/to/file.py:attribute`` (an ``InsightServer``, or a function that
-returns one). The result is one executable,
-``desktop/src-tauri/binaries/openms-insight-server-<target triple>``, which
-``npm run build`` (``tauri build``) puts next to the app's own executable.
+returns one). The result is a folder, ``desktop/src-tauri/engine/``, holding
+the executable ``openms-insight-server`` and the libraries it loads, which
+``npm run build`` (``tauri build``) ships as the app's resources.
+
+A folder, not one self-extracting file: such a file unpacks itself into a
+temporary folder on every launch (about 3 s of a 3.5 s start, and longer
+where a virus scanner checks each unpacked file); a folder is unpacked once,
+by the installer.
 
 It runs PyInstaller on a small entry script that imports the app, so that
 PyInstaller finds everything the app imports, and adds the views' bundle
 (``openms_insight/js-component/dist``), which the package needs at run time.
+Streamlit is left out: the desktop host never imports it.
 Run it with the Python environment the app runs in, with ``openms-insight[server]``
 and ``pyinstaller`` installed.
 """
@@ -27,7 +33,7 @@ from openms_insight.hosts.desktop import split_spec
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
-BINARIES = HERE.parent / "src-tauri" / "binaries"
+ENGINE = HERE.parent / "src-tauri" / "engine"
 NAME = "openms-insight-server"
 
 ENTRY = '''\
@@ -44,15 +50,6 @@ if __name__ == "__main__":
     multiprocessing.freeze_support()
     sys.exit(main(sys.argv[1:], target=target))
 '''
-
-
-def target_triple() -> str:
-    """The Rust target triple Tauri expects in an external binary's name."""
-    out = subprocess.run(["rustc", "-vV"], capture_output=True, text=True, check=True)
-    for line in out.stdout.splitlines():
-        if line.startswith("host:"):
-            return line.split(":", 1)[1].strip()
-    raise SystemExit("rustc -vV printed no host triple")
 
 
 def views_dist() -> Path:
@@ -74,7 +71,6 @@ def main() -> int:
         default=f"{REPO / 'examples' / 'server_app.py'}:app",
         help="path/to/file.py:attribute",
     )
-    parser.add_argument("--target", help="Rust target triple (default: rustc's host)")
     args = parser.parse_args()
 
     location, attribute = split_spec(args.app)
@@ -91,8 +87,6 @@ def main() -> int:
         ENTRY.format(spec=args.app, module=app_file.stem, attribute=attribute)
     )
 
-    triple = args.target or target_triple()
-    suffix = ".exe" if os.name == "nt" else ""
     separator = ";" if os.name == "nt" else ":"
     dist = views_dist()
     subprocess.run(
@@ -102,7 +96,10 @@ def main() -> int:
             "PyInstaller",
             "--noconfirm",
             "--clean",
-            "--onefile",
+            "--onedir",
+            # Not needed by the desktop host, and large
+            "--exclude-module",
+            "streamlit",
             "--name",
             NAME,
             "--distpath",
@@ -127,11 +124,9 @@ def main() -> int:
         check=True,
     )
 
-    BINARIES.mkdir(parents=True, exist_ok=True)
-    built = work / "dist" / f"{NAME}{suffix}"
-    target = BINARIES / f"{NAME}-{triple}{suffix}"
-    shutil.copy2(built, target)
-    print(f"Sidecar: {target}")
+    shutil.rmtree(ENGINE, ignore_errors=True)
+    shutil.copytree(work / "dist" / NAME, ENGINE, symlinks=True)
+    print(f"Engine: {ENGINE}")
     return 0
 
 
