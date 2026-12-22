@@ -10,7 +10,13 @@ from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
 import polars as pl
-import streamlit as st
+
+from ..core.session import STREAMLIT_MISSING
+
+try:
+    import streamlit as st
+except ImportError as e:  # the streamlit extra is not installed
+    raise ImportError(STREAMLIT_MISSING) from e
 
 from ..contracts import ProtocolError, validate_to_engine, validate_to_view
 

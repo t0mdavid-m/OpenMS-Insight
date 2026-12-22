@@ -31,9 +31,19 @@ Interactive visualization components for mass spectrometry data in Streamlit, ba
 
 ## Installation
 
+For a Streamlit app:
+
 ```bash
-pip install openms-insight
+pip install "openms-insight[streamlit]"
 ```
+
+Streamlit is an optional dependency since 0.8.0. A plain
+`pip install openms-insight` installs the engine (components, caches, selection
+state) without it, for the [WebSocket server](#without-streamlit) or other hosts.
+Apps that installed `openms-insight` and relied on it to bring in Streamlit need
+the `streamlit` extra, or `streamlit` in their own requirements. Drawing a
+component without Streamlit installed raises an `ImportError` that names the
+extra.
 
 GO enrichment ([`openms_insight.analysis.enrichment`](#go-enrichment)) needs two
 additional packages:
@@ -43,7 +53,8 @@ pip install "openms-insight[analysis]"
 ```
 
 Everything else - every component, and the rest of `openms_insight.analysis` -
-works with the base install.
+works with the base install plus the extra of the host that draws it
+(`streamlit` or `server`).
 
 ## Quick Start
 
@@ -1303,7 +1314,8 @@ server.run(port=8000)  # http://127.0.0.1:8000
 Each browser tab gets its own selection state, and a click in one view redraws
 the linked views directly, without rerunning a script. A complete example is
 [`examples/server_app.py`](examples/server_app.py). The engine, the components
-and their caches import and run without Streamlit installed.
+and their caches import and run without Streamlit installed, and the `server`
+extra does not install it.
 
 The views also come as a custom element, `<openms-insight-view>`, for any web
 page or framework (React, Angular, plain HTML). Build the library with
