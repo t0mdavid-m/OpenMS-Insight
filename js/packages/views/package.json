@@ -50,7 +50,7 @@
     "@types/node": "^20.12.12",
     "@types/plotly.js-dist-min": "^2.3.4",
     "@vitejs/plugin-vue": "^5.0.4",
-    "@vue/eslint-config-prettier": "^9.0.0",
+    "@vue/eslint-config-prettier": "^10.2.0",
     "@vue/eslint-config-typescript": "^13.0.0",
     "@vue/tsconfig": "^0.5.1",
     "apache-arrow": "^17.0.0",
