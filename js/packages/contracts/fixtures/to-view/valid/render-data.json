@@ -26,8 +26,10 @@
         "arrow": "QVJST1cx"
       }
     },
-    "plotConfig": {
-      "title": "MS2"
+    "values": {
+      "_plotConfig": {
+        "title": "MS2"
+      }
     }
   }
 }

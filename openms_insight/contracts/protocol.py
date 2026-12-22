@@ -38,20 +38,15 @@ DATA_STATUSES: tuple[str, ...] = ("awaitingFilter", "loading", "unchanged")
 
 
 class DataDelta(TypedDict):
+    """Tables in ``sources`` hold only new rows; see protocol.ts DataDelta."""
+
     base: str
-    tables: list[str]
-
-
-class Pagination(TypedDict):
-    page: int
-    pageSize: int
-    totalRows: int
+    sources: dict[str, ArrowPayload]
 
 
 class _ViewDataOptional(TypedDict, total=False):
-    plotConfig: dict[str, Any]
+    values: dict[str, Any]
     delta: DataDelta
-    pagination: Pagination
 
 
 class ViewData(_ViewDataOptional):
@@ -61,6 +56,7 @@ class ViewData(_ViewDataOptional):
 
 class _DataStatusOptional(TypedDict, total=False):
     hash: str
+    values: dict[str, Any]
 
 
 class DataStatusPayload(_DataStatusOptional):
@@ -250,34 +246,31 @@ def _view_args(value: Any, path: str) -> None:
 def _view_data(value: Any, path: str) -> None:
     obj = _obj(value, path)
     if "status" in obj:
-        _fields(obj, path, {"status"}, {"hash"})
+        _fields(obj, path, {"status"}, {"hash", "values"})
         if obj["status"] not in DATA_STATUSES:
             raise _fail(f"{path}.status", f"expected one of {', '.join(DATA_STATUSES)}")
         if "hash" in obj:
             _str(obj["hash"], f"{path}.hash")
+        if "values" in obj:
+            _obj(obj["values"], f"{path}.values")
         return
-    _fields(obj, path, {"hash", "tables"}, {"plotConfig", "delta", "pagination"})
+    _fields(obj, path, {"hash", "tables"}, {"values", "delta"})
     _str(obj["hash"], f"{path}.hash", non_empty=True)
-    for name, table in _obj(obj["tables"], f"{path}.tables").items():
+    tables = _obj(obj["tables"], f"{path}.tables")
+    for name, table in tables.items():
         _arrow(table, f"{path}.tables.{name}")
-    if "plotConfig" in obj:
-        _obj(obj["plotConfig"], f"{path}.plotConfig")
+    if "values" in obj:
+        _obj(obj["values"], f"{path}.values")
     if "delta" in obj:
         delta = _obj(obj["delta"], f"{path}.delta")
-        _fields(delta, f"{path}.delta", {"base", "tables"})
+        _fields(delta, f"{path}.delta", {"base", "sources"})
         _str(delta["base"], f"{path}.delta.base", non_empty=True)
-        if not isinstance(delta["tables"], list):
-            raise _fail(f"{path}.delta.tables", "expected a list")
-        for i, name in enumerate(delta["tables"]):
-            _str(name, f"{path}.delta.tables[{i}]")
-            if name not in obj["tables"]:
-                raise _fail(f"{path}.delta.tables[{i}]", f"no table {name!r} in tables")
-    if "pagination" in obj:
-        page = _obj(obj["pagination"], f"{path}.pagination")
-        _fields(page, f"{path}.pagination", {"page", "pageSize", "totalRows"})
-        _int(page["page"], f"{path}.pagination.page")
-        _int(page["pageSize"], f"{path}.pagination.pageSize", minimum=1)
-        _int(page["totalRows"], f"{path}.pagination.totalRows")
+        for name, runs in _obj(delta["sources"], f"{path}.delta.sources").items():
+            _arrow(runs, f"{path}.delta.sources.{name}")
+            if name not in tables:
+                raise _fail(
+                    f"{path}.delta.sources.{name}", f"no table {name!r} in tables"
+                )
 
 
 def _type(message: Any, allowed: tuple[str, ...]) -> tuple[dict[str, Any], str]:

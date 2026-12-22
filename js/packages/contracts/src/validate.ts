@@ -100,36 +100,29 @@ function viewArgs(value: unknown, path: string): void {
 function viewData(value: unknown, path: string): void {
   const o = obj(value, path)
   if ('status' in o) {
-    fields(o, path, ['status'], ['hash'])
+    fields(o, path, ['status'], ['hash', 'values'])
     if (!(DATA_STATUSES as readonly unknown[]).includes(o.status)) {
       throw new ProtocolError(`${path}.status`, `expected one of ${DATA_STATUSES.join(', ')}`)
     }
     if ('hash' in o) str(o.hash, `${path}.hash`)
+    if ('values' in o) obj(o.values, `${path}.values`)
     return
   }
-  fields(o, path, ['hash', 'tables'], ['plotConfig', 'delta', 'pagination'])
+  fields(o, path, ['hash', 'tables'], ['values', 'delta'])
   str(o.hash, `${path}.hash`, true)
   const tables = obj(o.tables, `${path}.tables`)
   for (const [name, table] of Object.entries(tables)) arrow(table, `${path}.tables.${name}`)
-  if ('plotConfig' in o) obj(o.plotConfig, `${path}.plotConfig`)
+  if ('values' in o) obj(o.values, `${path}.values`)
   if ('delta' in o) {
     const delta = obj(o.delta, `${path}.delta`)
-    fields(delta, `${path}.delta`, ['base', 'tables'])
+    fields(delta, `${path}.delta`, ['base', 'sources'])
     str(delta.base, `${path}.delta.base`, true)
-    if (!Array.isArray(delta.tables)) throw new ProtocolError(`${path}.delta.tables`, 'expected a list')
-    delta.tables.forEach((name: unknown, i: number) => {
-      str(name, `${path}.delta.tables[${i}]`)
-      if (!((name as string) in tables)) {
-        throw new ProtocolError(`${path}.delta.tables[${i}]`, `no table '${name}' in tables`)
+    for (const [name, runs] of Object.entries(obj(delta.sources, `${path}.delta.sources`))) {
+      arrow(runs, `${path}.delta.sources.${name}`)
+      if (!(name in tables)) {
+        throw new ProtocolError(`${path}.delta.sources.${name}`, `no table '${name}' in tables`)
       }
-    })
-  }
-  if ('pagination' in o) {
-    const page = obj(o.pagination, `${path}.pagination`)
-    fields(page, `${path}.pagination`, ['page', 'pageSize', 'totalRows'])
-    int(page.page, `${path}.pagination.page`)
-    int(page.pageSize, `${path}.pagination.pageSize`, 1)
-    int(page.totalRows, `${path}.pagination.totalRows`)
+    }
   }
 }
 

@@ -9,6 +9,10 @@ export type SessionId = string
 export type DataHash = string
 export type Identifier = string
 
+/**
+ * A table: base64 Arrow IPC stream. Empty when the transport carries the
+ * table beside the message (Streamlit's Arrow arguments).
+ */
 export interface ArrowPayload {
   arrow: string
 }
@@ -29,12 +33,23 @@ export interface ViewArgs {
   [option: string]: unknown
 }
 
+/**
+ * A table named in `sources` holds only the rows the view does not hold; its
+ * runs (columns `s`, `n`) say where each row of the new table comes from: `n`
+ * rows of the table of hash `base` from row `s` on (s >= 0), or `n` rows of the
+ * sent rows from row -(s + 1) on (s < 0).
+ */
+export interface DataDelta {
+  base: DataHash
+  sources: Record<string, ArrowPayload>
+}
+
 export interface ViewData {
   hash: DataHash
   tables: Record<string, ArrowPayload>
-  plotConfig?: Record<string, unknown>
-  delta?: { base: DataHash; tables: string[] }
-  pagination?: { page: number; pageSize: number; totalRows: number }
+  /** The view's other data as plain JSON, under the names the view reads. */
+  values?: Record<string, unknown>
+  delta?: DataDelta
 }
 
 export const DATA_STATUSES = ['awaitingFilter', 'loading', 'unchanged'] as const
@@ -43,6 +58,8 @@ export type DataStatus = (typeof DATA_STATUSES)[number]
 export interface DataStatusPayload {
   status: DataStatus
   hash?: DataHash
+  /** Values that changed while the data did not (e.g. a plot's configuration). */
+  values?: Record<string, unknown>
 }
 
 // --- Engine to view ---------------------------------------------------------

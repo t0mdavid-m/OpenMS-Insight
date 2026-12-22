@@ -186,6 +186,31 @@ class StateManager:
             return True
         return False
 
+    def apply_changes(self, changes: dict[str, Any], base: int = 0) -> bool:
+        """Apply a view's changes key by key (None clears); the view protocol's
+        ``select`` message.
+
+        Unlike ``update_from_vue``, a change is applied whatever the counters:
+        the engine holds the only copy of the state and a view sends only the
+        keys it changed, so a change made from an older state cannot overwrite
+        another view's keys. ``base`` is the view's counter when it sent the
+        change; the counters move past it, so that the view takes the state it
+        is sent next instead of keeping its own.
+
+        Returns:
+            True if the state changed
+        """
+        modified = False
+        for identifier, value in changes.items():
+            if value is None:
+                modified = self.clear_selection(identifier) or modified
+            else:
+                modified = self.set_selection(identifier, value) or modified
+        if modified:
+            for counter in ("selection_counter", "pagination_counter"):
+                self._state[counter] = max(self._state[counter], base + 1)
+        return modified
+
     def get_all_selections(self) -> dict[str, Any]:
         """
         Get all current selections.

@@ -28,3 +28,22 @@ and 3.10 CI jobs at install time; the floor is now the oldest release carrying t
 APIs actually used. Adding a dependency for an analysis helper means adding it to
 the extra and guarding its import with an install hint, not adding it to the core
 list.
+
+## Hosts are extras (0.8.0)
+
+Once Streamlit and the WebSocket server spoke the same view protocol (ADR 0002),
+nothing reachable from `openms_insight/__init__.py` imported Streamlit at import
+time: the Streamlit exports load on first use, and `get_session_store` falls back
+to `st.session_state` only when no host made a store current. Streamlit is
+therefore a host dependency, like Starlette and Uvicorn, and moved from the core
+list to a `streamlit` extra beside `server`. The rule above becomes: the engine
+works after a plain install, and drawing a view needs the extra of the host that
+draws it. Code that needs Streamlit raises an `ImportError` naming
+`openms-insight[streamlit]` instead of a bare `No module named 'streamlit'`.
+
+This breaks the install of apps that listed only `openms-insight` and used the
+Streamlit it brought along; they add the extra or list `streamlit` themselves.
+Keeping Streamlit in the core list was the alternative, and it was rejected
+because every server or desktop install would then carry Streamlit and its
+dependency tree (Tornado, Altair, protobuf, ...) for nothing. A CI job installs
+`.[server]`, checks that Streamlit is absent, and runs the engine and server tests.
