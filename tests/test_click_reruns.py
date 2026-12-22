@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 
 import polars as pl
 import pytest
+from view_values import annotate, render, value
 
 from openms_insight import StateManager, Table
 from openms_insight.rendering import bridge
@@ -68,10 +69,8 @@ def test_view_awaiting_filter_is_told_so_on_every_run(rerun, vue, temp_cache_dir
     table = _filtered_table(temp_cache_dir)
     for _ in range(2):
         _render(table, state, "rows")
-        call = vue.call_args.kwargs
-        assert call["awaitingFilter"] is True
-        assert call["hash"] == "awaiting_filter"
-        assert call["dataChanged"] is False
+        data = render(vue.call_args.kwargs)["data"]
+        assert data == {"status": "awaitingFilter"}
 
 
 def test_annotations_rerun_only_when_someone_reads_them(rerun, vue, temp_cache_dir):
@@ -87,15 +86,46 @@ def test_annotations_rerun_only_when_someone_reads_them(rerun, vue, temp_cache_d
         "highlight_color": ["red"] * 2,
         "annotation": ["b2", "y3"],
     }
-    vue.return_value = {"_annotations": annotations}
+    vue.return_value = value(annotate("rows", annotations))
     _render(table, state, "rows")
     assert rerun.call_count == before  # nobody reads them
     assert get_component_annotations("rows") is not None  # stored all the same
 
     # Once a component reads them, a change reruns so it sees the new ones
-    vue.return_value = {"_annotations": {**annotations, "peak_id": [3, 4]}}
+    vue.return_value = value(annotate("rows", {**annotations, "peak_id": [3, 4]}))
     _render(table, state, "rows")
     assert rerun.call_count == before + 1
+
+
+def test_annotations_reach_a_reader_drawn_before_their_view(
+    rerun, vue, mock_streamlit, temp_cache_dir
+):
+    """Annotations a view sent are stored before the first view of the next run
+    draws, so a component that reads them, drawn before or after that view, gets
+    the new ones in that run, without a rerun."""
+    ctx = SimpleNamespace(cursors={}, fragment_ids_this_run=None)
+    state = StateManager(session_key="annotations_first")
+    table = _filtered_table(temp_cache_dir)
+    state.set_selection("scan", 1)
+    annotations = {
+        "peak_id": [1, 2],
+        "highlight_color": ["red"] * 2,
+        "annotation": ["b2", "y3"],
+    }
+    with patch("streamlit.runtime.scriptrunner.get_script_run_ctx", return_value=ctx):
+        assert get_component_annotations("rows") is None  # a reader
+        _render(table, state, "rows")
+        before = rerun.call_count
+
+        # The view sends annotations: Streamlit starts a run with its value
+        vue.return_value = value(annotate("rows", annotations))
+        mock_streamlit["rows"] = vue.return_value
+        ctx.cursors = {}
+        read = get_component_annotations("rows")  # drawn before the view
+        _render(table, state, "rows")
+
+    assert read is not None and read["annotation"].to_list() == ["b2", "y3"]
+    assert rerun.call_count == before
 
 
 def _runs(state):
