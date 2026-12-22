@@ -9,6 +9,7 @@ these; neither imports the other.
 from __future__ import annotations
 
 import hashlib
+import json
 from typing import Any
 
 import pandas as pd
@@ -56,6 +57,50 @@ def hash_data(data: dict[str, Any]) -> str:
             hash_parts.append(f"{key}:{hash(str(value))}")
 
     return hashlib.sha256("|".join(hash_parts).encode()).hexdigest()
+
+
+def make_hashable(value: Any) -> Any:
+    """A state value in a form that can be part of a cache key (dicts and
+    lists as JSON)."""
+    if isinstance(value, dict):
+        return json.dumps(value, sort_keys=True, default=str)
+    if isinstance(value, list):
+        return json.dumps(value, default=str)
+    return value
+
+
+# Attributes under which components keep annotations an app sets on them
+# (LinePlot one set, MirrorPlot one per side); they change the payload
+# without changing the state
+DYNAMIC_ANNOTATION_ATTRS = (
+    "_dynamic_annotations",
+    "_top_dynamic_annotations",
+    "_bottom_dynamic_annotations",
+)
+
+
+def payload_key(component: Any, state: dict[str, Any]) -> tuple[Any, ...]:
+    """What a component's prepared data depends on, as a hashable key.
+
+    The state of its ``get_state_dependencies``, the build of its cache (a
+    workflow rerun rewrites the cache under the same cache id), its per-render
+    data key and the annotations set on it. Equal keys, equal data: a host
+    may reuse the data it prepared for the key, as the Streamlit bridge's
+    payload cache does.
+    """
+    keys = sorted(set(component.get_state_dependencies()))
+    render_key = getattr(component, "_get_render_key", None)
+    annotations = tuple(
+        (attr, repr(value))
+        for attr in DYNAMIC_ANNOTATION_ATTRS
+        if isinstance(value := getattr(component, attr, None), dict)
+    )
+    return (
+        tuple((k, make_hashable(state.get(k))) for k in keys),
+        getattr(component, "_cache_generation", ""),
+        render_key() if callable(render_key) else None,
+        annotations,
+    )
 
 
 def row_hashes(df: pd.DataFrame) -> Any:
