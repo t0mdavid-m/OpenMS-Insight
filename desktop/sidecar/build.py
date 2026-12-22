@@ -58,7 +58,7 @@ def views_dist() -> Path:
     dist = Path(openms_insight.__file__).parent / "js-component" / "dist"
     if not (dist / "index.html").exists():
         raise SystemExit(
-            f"No built views at {dist}: build js-component and copy its dist/ there"
+            f"No built views at {dist}: build js/packages/views and copy its dist/ there"
         )
     return dist
 

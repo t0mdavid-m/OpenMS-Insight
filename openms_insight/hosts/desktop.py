@@ -243,7 +243,9 @@ def main(argv: list[str] | None = None, target: Target | None = None) -> int:
     if target is None:
         parser.add_argument("app", help="module:attribute or path/to/file.py:attribute")
     parser.add_argument("--port", type=int, default=0, help="default: a free port")
-    parser.add_argument("--lib", help="the views built as a library (js-component/lib)")
+    parser.add_argument(
+        "--lib", help="the views built as a library (js/packages/views/lib)"
+    )
     parser.add_argument(
         "--elements", action="store_true", help="show the /elements page"
     )

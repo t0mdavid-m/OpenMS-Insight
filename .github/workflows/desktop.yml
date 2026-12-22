@@ -12,6 +12,7 @@ on:
       - "desktop/**"
       - "openms_insight/hosts/**"
       - "examples/server_app.py"
+      - "js/**"
       - ".github/workflows/desktop.yml"
   push:
     branches: [main]
@@ -19,6 +20,7 @@ on:
       - "desktop/**"
       - "openms_insight/hosts/**"
       - "examples/server_app.py"
+      - "js/**"
       - ".github/workflows/desktop.yml"
   workflow_dispatch:
 
@@ -42,16 +44,16 @@ jobs:
           node-version: "20"
           cache: "npm"
           cache-dependency-path: |
-            js-component/package-lock.json
+            js/package-lock.json
             desktop/package-lock.json
 
       - name: Build the views
         run: |
-          cd js-component
+          cd js
           npm ci
-          npm run build
+          npm run build --workspace @openms-insight/views
           mkdir -p ../openms_insight/js-component
-          cp -r dist ../openms_insight/js-component/
+          cp -r packages/views/dist ../openms_insight/js-component/
 
       - name: Set up Python
         uses: actions/setup-python@v5
