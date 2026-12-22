@@ -11,7 +11,7 @@ and shows "Loading..." for good.
 import re
 from pathlib import Path
 
-APP = Path(__file__).parents[1] / "js-component/src/App.vue"
+APP = Path(__file__).parents[1] / "js/packages/views/src/App.vue"
 
 
 def test_data_request_is_sent_before_the_first_render():

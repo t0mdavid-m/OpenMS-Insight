@@ -7,11 +7,6 @@ import polars as pl
 
 from ..core.base import BaseComponent
 from ..core.cache import atomic_write
-from ..core.image_format import image_format_args, validate_image_format
-from ..core.measure import (
-    measure_args,
-    validate_measure,
-)
 from ..core.multi_select import (
     combine,
     normalize_multi_select,
@@ -29,6 +24,7 @@ from ..preprocessing.compression import (
     downsample_2d_simple,
     downsample_2d_streaming,
     get_data_range,
+    stable_grid,
 )
 from ..preprocessing.filtering import (
     compute_dataframe_hash,
@@ -105,10 +101,16 @@ class Heatmap(BaseComponent):
     _supports_stepper = True
 
     _component_type: str = "heatmap"
+    _render_features = ("measure", "image_format")
+    # Its zoom picks the resolution of the data: part of the cache configuration
+    _own_render_options = ("zoom_identifier",)
 
     # Data that grows while it is shown (e.g. a live acquisition) changes in a
     # few rows per refresh: only those are sent again
     _delta_tables = ("heatmapData",)
+
+    # The marked points carry their intensity too (PeakMap draws them in 3D)
+    _highlight_intensity = False
 
     def __init__(
         self,
@@ -155,6 +157,7 @@ class Heatmap(BaseComponent):
         layer_column: str | None = None,
         colorbar_editor: bool = True,
         stepper: str | None = None,
+        stable_bins: bool = True,
         **kwargs,
     ):
         """
@@ -280,6 +283,11 @@ class Heatmap(BaseComponent):
                 ``categorical_filters`` too, every value keeps all its points;
                 otherwise the values come from the finest resolution level.
                 Render-time only: not part of the cache.
+            stable_bins: If True (default), downsampling bins on a grid that
+                stays put as the data grows (``stable_grid``): a heatmap rebuilt
+                with more data (a live acquisition) keeps the points it showed
+                and adds the new ones, instead of a new sample of all of them.
+                False bins over the data's range, as before.
             **kwargs: Additional configuration options
         """
         if levels is not None and data is None:
@@ -288,6 +296,7 @@ class Heatmap(BaseComponent):
             raise ValueError("levels= cannot be combined with categorical_filters")
         self._precomputed_levels = levels
         self._downsample_zoomed = downsample_zoomed
+        self._stable_bins = stable_bins
         self._x_column = x_column
         self._y_column = y_column
         self._intensity_column = intensity_column
@@ -319,11 +328,11 @@ class Heatmap(BaseComponent):
         self._boxes_config: dict[str, Any] = {}
         self._boxes_key: str | None = None
 
-        # Render-time options, kept out of the cache config (see core/measure.py)
-        self._measure = validate_measure(measure)
-
-        # Render-time option, kept out of the cache config (see core/image_format.py)
-        self._image_format = validate_image_format(image_format, allow_none=True)
+        # Render-time options, kept out of the cache config (see core/render_options.py)
+        self._set_render_options(
+            measure=measure,
+            image_format=image_format,
+        )
 
         # Render-time options: every level keeps all columns of the data, so the
         # columns are only picked when the data is sent (not part of the cache)
@@ -418,6 +427,7 @@ class Heatmap(BaseComponent):
                 else {}
             ),
             **({"downsample_zoomed": False} if not self._downsample_zoomed else {}),
+            **({"stable_bins": False} if not self._stable_bins else {}),
             # Only when set, so caches built without them keep their hash; stored
             # so a component loaded from its cache keeps them
             **({"svg_filename": self._svg_filename} if self._svg_filename else {}),
@@ -452,6 +462,7 @@ class Heatmap(BaseComponent):
         self._low_values_on_top = config.get("low_values_on_top", False)
         self._intensity_label = config.get("intensity_label")
         self._downsample_zoomed = config.get("downsample_zoomed", True)
+        self._stable_bins = config.get("stable_bins", True)
         self._svg_filename = config.get("svg_filename")
         self._scroll_zoom = config.get("scroll_zoom", True)
         self._hover_column = config.get("hover_column")
@@ -498,6 +509,28 @@ class Heatmap(BaseComponent):
             self._preprocess_streaming()
         else:
             self._preprocess_eager()
+
+    def _level_grid(self, x_range: tuple, y_range: tuple, target_size: int) -> dict:
+        """Bins and ranges of downsample_2d_streaming for a level of `target_size`
+        points. With stable_bins the grid is one that new data only extends
+        (stable_grid); a bin keeps as many points as on the nominal grid, so that
+        the count does not change as the grid grows."""
+        if not getattr(self, "_stable_bins", True):
+            return {
+                "x_bins": self._x_bins,
+                "y_bins": self._y_bins,
+                "x_range": x_range,
+                "y_range": y_range,
+            }
+        grid_x, x_bins = stable_grid(x_range, self._x_bins)
+        grid_y, y_bins = stable_grid(y_range, self._y_bins)
+        return {
+            "x_bins": x_bins,
+            "y_bins": y_bins,
+            "x_range": grid_x,
+            "y_range": grid_y,
+            "points_per_bin": max(1, target_size // (self._x_bins * self._y_bins)),
+        }
 
     def _build_cascading_levels(
         self,
@@ -575,10 +608,7 @@ class Heatmap(BaseComponent):
                     x_column=self._x_column,
                     y_column=self._y_column,
                     intensity_column=self._intensity_column,
-                    x_bins=self._x_bins,
-                    y_bins=self._y_bins,
-                    x_range=x_range,
-                    y_range=y_range,
+                    **self._level_grid(x_range, y_range, target_size),
                     descending=not self._low_values_on_top,
                 )
 
@@ -1128,6 +1158,61 @@ class Heatmap(BaseComponent):
             return [-math.inf, math.inf]
         return [float(lo), float(hi)]
 
+    def _numeric_axes(self, levels: list) -> bool:
+        """Whether both the x and the y column are numbers (not categories)."""
+        if not levels:
+            return True
+        level = levels[0]
+        schema = (
+            level.collect_schema() if isinstance(level, pl.LazyFrame) else level.schema
+        )
+        return all(
+            schema.get(column) is None or schema[column].is_numeric()
+            for column in (self._x_column, self._y_column)
+        )
+
+    def _select_categorical_zoom(
+        self,
+        zoom: dict[str, Any],
+        state: dict[str, Any],
+        levels: list,
+        filtered_raw: pl.LazyFrame | None,
+        non_categorical_filters: dict[str, str],
+    ) -> pl.DataFrame:
+        """The points of a zoomed heatmap with a category axis.
+
+        Only its numeric axis, if any, is cut to the zoom; the category axis
+        keeps all its points (such heatmaps are small: one cell per pair).
+        """
+        data = (
+            filtered_raw
+            if filtered_raw is not None
+            else (levels[-1] if levels else None)
+        )
+        if data is None:
+            return pl.DataFrame()
+        if isinstance(data, pl.DataFrame):
+            data = data.lazy()
+        schema = data.collect_schema()
+        normalized = normalize_zoom(zoom) or {}
+        for axis, column in (("x", self._x_column), ("y", self._y_column)):
+            r = normalized.get(axis)
+            if (
+                r is not None
+                and schema.get(column) is not None
+                and schema[column].is_numeric()
+            ):
+                data = data.filter(pl.col(column).is_between(r[0], r[1]))
+        if non_categorical_filters:
+            df_pandas, _ = filter_and_collect_cached(
+                data,
+                non_categorical_filters,
+                state,
+                filter_defaults=self._filter_defaults,
+            )
+            return from_pandas_safe(df_pandas)
+        return data.collect()
+
     def _select_level_for_zoom(
         self,
         zoom: dict[str, Any],
@@ -1153,6 +1238,15 @@ class Heatmap(BaseComponent):
             Filtered Polars DataFrame at appropriate resolution
         """
         import sys
+
+        # A category axis (sample names, protein names) has no numeric range:
+        # the browser zooms it on its own, and every point is sent
+        if not self._numeric_axes(
+            levels or ([filtered_raw] if filtered_raw is not None else [])
+        ):
+            return self._select_categorical_zoom(
+                zoom, state, levels, filtered_raw, non_categorical_filters
+            )
 
         x0, x1, y0, y1 = self._zoom_bounds(zoom, levels)
 
@@ -1392,6 +1486,10 @@ class Heatmap(BaseComponent):
                 "x": highlighted[self._x_column].to_list(),
                 "y": highlighted[self._y_column].to_list(),
             }
+            if self._intensity_column in highlighted.columns:
+                result["highlightPoints"]["z"] = highlighted[
+                    self._intensity_column
+                ].to_list()
             # The points data may be unchanged while the marked points move
             result["_hash"] = f"{data_hash}:{compute_dataframe_hash(highlighted)}"
         if self._multi_select:
@@ -1428,6 +1526,8 @@ class Heatmap(BaseComponent):
         """x and y of the points whose `multi_select` column value is in the
         selected set, from the full-resolution data."""
         columns = [self._x_column, self._y_column]
+        if self._highlight_intensity and self._intensity_column:
+            columns.append(self._intensity_column)
         empty = pl.DataFrame(schema=dict.fromkeys(columns, pl.Float64))
         full = self._full_filtered(state, levels)
         if full is None:
@@ -1491,6 +1591,8 @@ class Heatmap(BaseComponent):
         """x and y of the points matching the selected value of each
         `highlight` identifier, from the full-resolution data."""
         columns = [self._x_column, self._y_column]
+        if self._highlight_intensity and self._intensity_column:
+            columns.append(self._intensity_column)
         empty = pl.DataFrame(schema=dict.fromkeys(columns, pl.Float64))
         conditions = [
             pl.col(column) == state[identifier]
@@ -1594,8 +1696,7 @@ class Heatmap(BaseComponent):
         # Add any extra config options
         args.update(self._config)
 
-        args.update(measure_args(self._measure))
-        args.update(image_format_args(self._image_format))
+        args.update(self._render_option_args())
         return args
 
     # ------------------------------------------------------------------
