@@ -32,8 +32,8 @@ Before adding a component, check that it belongs here: a component must make sen
 # Python package with dev dependencies
 pip install -e ".[dev]"
 
-# Vue frontend
-cd js-component
+# JavaScript packages (one npm workspace: contracts and views)
+cd js
 npm install
 ```
 
@@ -43,7 +43,7 @@ Run two terminals side by side:
 
 ```bash
 # Terminal 1: Vite dev server (port 5173)
-cd js-component && npm run dev
+cd js/packages/views && npm run dev
 
 # Terminal 2: Streamlit with dev mode
 cd ../example_app
@@ -68,7 +68,7 @@ ruff format .              # Format
 mypy openms_insight        # Type check
 
 # Vue/TypeScript
-cd js-component
+cd js/packages/views
 npm run type-check         # vue-tsc
 npm run lint               # ESLint with auto-fix
 npm run format             # Prettier
@@ -85,9 +85,9 @@ pytest -k "heatmap"                   # Tests matching pattern
 ### Production Build
 
 ```bash
-cd js-component && npm run build && cd ..
+cd js && npm ci && npm run build && cd ..
 mkdir -p openms_insight/js-component
-cp -r js-component/dist openms_insight/js-component/
+cp -r js/packages/views/dist openms_insight/js-component/
 python -m build
 ```
 
@@ -171,8 +171,9 @@ This is the core pattern. One component's click output becomes another component
 │                                                              │
 │   selections: { "spectrum": 42 }                             │
 │                                                              │
-│   2. Table click ──► set_selection("spectrum", 42)           │
-│      ──► st.rerun() ──► All components re-render             │
+│   2. Table click ──► script run ──► set_selection(           │
+│      "spectrum", 42) before any view draws ──► every         │
+│      view gets it, and its new data, in that run             │
 └──────────────────────────────────────────────────────────────┘
 ```
 
@@ -431,6 +432,45 @@ These base class methods have default behavior but can be overridden:
 | `_get_row_group_size()` | Returns 50,000 | You need different parquet row group sizes for predicate pushdown tuning |
 | `_validate_mappings()` | Validates filter/interactivity columns exist | You have additional required columns to validate (call `super()` first) |
 
+### Shared view options (`_render_features`)
+
+Do not validate `measure`, `image_format`, `zoom_identifier`, `keep_zoom`,
+`peak_labels`, `top_peak_labels`, `x_markers`, `window_identifier` or `usi` by hand.
+They live in one table, `openms_insight/core/render_options.py`. List the features
+your view implements, take their arguments by name (so they show in IDEs and docs),
+hand them to `_set_render_options`, and add `_render_option_args()` to the Vue args:
+
+```python
+@register_component("my_component")
+class MyComponent(BaseComponent):
+    _render_features = ("measure", "image_format", "zoom_identifier")
+
+    def __init__(self, cache_id, ..., measure=True, image_format=None,
+                 zoom_identifier=None, svg_filename=None, **kwargs):
+        # Kept as self._measure, self._image_format, ...; never in the cache config
+        self._set_render_options(
+            measure=measure, image_format=image_format, zoom_identifier=zoom_identifier
+        )
+        self._svg_filename = svg_filename
+        super().__init__(cache_id, ..., **kwargs)
+
+    def _get_component_args(self):
+        args = {...}
+        if self._svg_filename:
+            args["svgFilename"] = self._svg_filename
+        args.update(self._render_option_args())
+        return args
+```
+
+A shared option passed to a component that does not list its feature draws a
+warning. On the Vue side, the matching TypeScript interfaces (`MeasureArgs`,
+`ImageExportArgs`, `SpectrumToolArgs`, `XMarkerArgs`, `MzWindowArgs`, `UsiArgs`) and
+composables (`useMeasure`, `useZoomState`, `usePinZoom`, `usePeakLabels`,
+`useTopPeakLabels`, `utils/xMarkers.ts`, `useMultiSelect`) do the rest.
+`tests/test_render_options.py` checks every registered component against the table;
+add your component to `tests/component_cases.py` and it is covered. Update the
+feature table in the README ("Which component offers what").
+
 ### Step 4: Export the Component
 
 Add your component to `openms_insight/__init__.py`:
@@ -446,7 +486,7 @@ __all__ = [
 
 ### Step 5: Create the Vue Component
 
-Create a new file in `js-component/src/components/`, for example `my/MyComponent.vue`.
+Create a new file in `js/packages/views/src/components/`, for example `my/MyComponent.vue`.
 
 Your Vue component receives data and config via these stores and props. It needs to handle **both directions** of interactivity: setting selections on click, and highlighting the current selection (which may have been set by another component).
 
@@ -562,7 +602,7 @@ Key points:
 
 ### Step 6: Define TypeScript Interfaces
 
-Add your component's type definition in `js-component/src/types/component.ts`:
+Add your component's type definition in `js/packages/views/src/types/component.ts`:
 
 ```typescript
 export interface MyComponentArgs extends BaseComponentArgs {
@@ -579,7 +619,7 @@ Then add it to the `ComponentArgs` union type at the bottom of the file.
 
 ### Step 7: Register in App.vue
 
-Import your component and add it to the `currentComponent` computed switch in `js-component/src/App.vue`:
+Import your component and add it to the `currentComponent` computed switch in `js/packages/views/src/App.vue`:
 
 ```typescript
 import MyComponent from './components/my/MyComponent.vue'
@@ -625,7 +665,79 @@ This diagram shows how Python's component name connects to the Vue component:
 - **UI framework**: Vuetify 3 for menus, buttons, dialogs; MDI icons (`mdi-filter`, `mdi-download`, etc.)
 - **Theming**: Read theme from `streamlitDataStore.theme` and apply to Plotly layouts (`paper_bgcolor`, `plot_bgcolor`, `font.color`)
 - **Scoped CSS**: Use `<style scoped>` for component isolation
-- **Types**: Define component-specific interfaces in `js-component/src/types/component.ts`
+- **Types**: Define component-specific interfaces in `js/packages/views/src/types/component.ts`
+
+### Full Screen and the Panel View
+
+Every component goes full screen, and from full screen the viewer can open its
+**panel**: every view on the page linked to it through the selection state, shown
+side by side and arranged by the viewer. Two views are linked when they name a
+common identifier (filters, interactivity, multi-selection or a shared zoom); the
+panel is every view reachable that way, so a table, the spectrum it filters and the
+3D plot of the same spectrum come together, while an unrelated plot on the page
+stays out.
+
+Full screen has three view modes, chosen in the bar at the top:
+
+- **This view**: the view alone, filling the screen.
+- **Side by side**: the view over the full height of one half of the screen and
+  the page's other views as tiles on the other half, arranged like the linked
+  panel: drag a tile's title onto another to swap them (onto the large view to
+  swap with it), **Main** makes a tile the large view, **✕** hides a tile (its
+  chip in the bar brings it back). The tiles fill their half in as many columns as
+  it has room for and collapse into one column when it is narrow. The divider sets
+  the view's width, **⇄ Swap sides** moves the view to the other side.
+- **Linked panel**: the view with every view linked to it, arranged by the viewer.
+  **Focus, Grid, Columns, Rows** choose the layout; Focus shows one view large and
+  the others beside it, its divider sets the large view's width. Dragging a view by
+  its title onto another swaps them. **Main** makes a view the large one, **Alone**
+  shows it by itself, **✕** hides it from the panel (its chip in the bar brings it
+  back).
+
+**▣ Linked windows** in the bar (alone and side by side) lists the views linked to
+the large one; each one ticked opens as a window over the screen. Drag a window by its
+title to move it and by its corner to resize it, **Main** swaps it with the large
+view, **✕** closes it. A window moved or resized comes to the front.
+
+Selections work in every mode as on the page. **Reset** restores the first
+arrangement. The mode and the arrangement are kept per panel for the browser
+session, so the next full screen opens in the last mode. Esc or **Exit full screen**
+returns to the page.
+
+Videos: [side by side](docs/media/fullscreen-panel/fullscreen-side-by-side.mp4),
+[linked windows](docs/media/fullscreen-panel/fullscreen-linked-windows.mp4),
+[opening the panel](docs/media/fullscreen-panel/fullscreen-panel-open.mp4),
+[arranging it](docs/media/fullscreen-panel/fullscreen-panel-arrange.mp4).
+
+**Guideline for every component.** A new component gets all of this without code of
+its own if it follows these rules:
+
+1. **Offer the switch.** Plots get it from `PlotToolbar`; any other view puts
+   `FullscreenButton` in its toolbar. Do not call the Fullscreen API yourself: the
+   switch goes through `toggleFullscreen()` in `utils/fullscreen.ts`, which opens the
+   page's panel when it can and falls back to the view's own frame otherwise.
+2. **Fill the height you are given.** While `fullscreen` is true, App.vue passes the
+   tile's height as `args.height` (and `viewerHeight` for the structure viewer). Size
+   from it, watch it, and keep the toolbar and title inside it. A tile can be as low
+   as 240 px and as narrow as 260 px; the view must stay usable there (collapse the
+   toolbar, scroll rather than clip).
+3. **Follow the width.** A tile can change width without changing height. Plotly
+   figures are refitted by `resizePlots()`; anything else measures its container
+   (ResizeObserver or the window's `resize` event), never the page.
+4. **Declare every link in Python.** The panel learns a view's links from the
+   `panel` argument that `core/panel.py` builds from `_filters`, `_interactivity`,
+   `_multi_select` and `_zoom_identifier`. A component that links through another
+   attribute must add it there, or its view will be missing from the panel.
+5. **Keep the panel out of the view.** Views do not know about tiles, other frames or
+   the page. The panel lives in `utils/panel/`: `layout.ts` (geometry) and `links.ts`
+   (which views belong together) are pure and host-independent; `framePanel.ts` is
+   the adapter for views in same-origin frames, as Streamlit draws them. A host that
+   puts views on one page as Custom Elements ([ADR 0002](docs/adr/0002-host-independent-views.md))
+   reuses the first two and only replaces the adapter.
+6. **Check it.** Open the component in full screen, try side by side on both sides
+   and with a narrow view, open its panel with at least one linked view, try every
+   layout, open it as a linked window over another view and resize the window, and click through a
+   selection in each mode.
 
 ### Quick Reference: Existing Components
 
@@ -649,10 +761,10 @@ Study these to understand common patterns:
 | `preprocessing/filtering.py` | `filter_and_collect_cached()`, `compute_dataframe_hash()`, type optimization |
 | `preprocessing/compression.py` | 2D downsampling for scatter/heatmap components |
 | `rendering/bridge.py` | `render_component()` — the bridge between Python and Vue |
-| `js-component/src/App.vue` | Component router — register new Vue components here |
-| `js-component/src/stores/streamlit-data.ts` | Arrow data reception in Vue |
-| `js-component/src/stores/selection.ts` | Selection state store (Pinia) |
-| `js-component/src/types/component.ts` | TypeScript interfaces for component args |
+| `js/packages/views/src/App.vue` | Component router — register new Vue components here |
+| `js/packages/views/src/stores/streamlit-data.ts` | Arrow data reception in Vue |
+| `js/packages/views/src/stores/selection.ts` | Selection state store (Pinia) |
+| `js/packages/views/src/types/component.ts` | TypeScript interfaces for component args |
 
 ---
 
@@ -838,7 +950,7 @@ def test_reconstruction(self, mock_streamlit, sample_mycomponent_data, tmp_path)
 4. **Run Vue type checking** after any changes to Vue components or TypeScript interfaces:
 
 ```bash
-cd js-component && npm run type-check
+cd js/packages/views && npm run type-check
 ```
 
 ---
