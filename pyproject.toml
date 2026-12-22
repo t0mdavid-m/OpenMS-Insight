@@ -59,7 +59,7 @@ analysis = [
 # openms_insight.hosts.server: views on a plain web page over WebSockets,
 # without Streamlit.
 server = [
-    "starlette>=0.37",
+    "starlette>=1.7.0",
     "uvicorn>=0.29",
     "websockets>=12",
     "pyarrow>=14",
@@ -72,7 +72,7 @@ dev = [
     "streamlit>=1.20.0",
     "xlsxwriter>=3.0",
     "openpyxl>=3.0",
-    "starlette>=0.37",
+    "starlette>=1.7.0",
     "uvicorn>=0.29",
     "websockets>=12",
     "pyarrow>=14",
