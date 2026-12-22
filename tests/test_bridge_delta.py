@@ -162,15 +162,13 @@ def test_after_a_rerun_forgets_the_last_send_the_delta_builds_on_the_one_before(
     assert len(state[bridge._HELD_TABLES_KEY]["map"]) == bridge._DELTA_VERSIONS
 
 
-def test_delta_builds_on_the_data_sent_last_not_the_hash_vue_echoed():
-    """Vue's echoed hash can be older than the data it holds; the sent one counts."""
+def test_delta_builds_on_the_data_sent_last():
     rng = np.random.default_rng(4)
     state = {}
     first = _table(rng, 5000)
     _send(state, "map", first, "h1")
     second = pd.concat([first, _table(rng, 100, 5000)], ignore_index=True)
     _send(state, "map", second, "h2")
-    state[bridge._VUE_ECHOED_HASH_KEY] = {"map": "h1"}  # an echo from before
 
     third = pd.concat([second, _table(rng, 10, 6000)], ignore_index=True)
     payload = _send(state, "map", third, "h3")

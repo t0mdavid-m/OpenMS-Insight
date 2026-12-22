@@ -7,7 +7,7 @@ the full data when it holds neither.
 
 from pathlib import Path
 
-STORE = Path(__file__).parents[1] / "js-component/src/stores/streamlit-data.ts"
+STORE = Path(__file__).parents[1] / "js/packages/views/src/stores/streamlit-data.ts"
 
 
 def test_store_applies_deltas_and_asks_for_data_without_their_base():

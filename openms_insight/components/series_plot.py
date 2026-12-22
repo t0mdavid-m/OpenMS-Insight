@@ -5,14 +5,8 @@ from typing import Any
 import polars as pl
 
 from ..core.base import BaseComponent
-from ..core.image_format import image_format_args, validate_image_format
-from ..core.measure import (
-    measure_args,
-    validate_measure,
-)
 from ..core.multi_select import match_selection
 from ..core.registry import register_component
-from ..core.zoom import validate_zoom_identifier, zoom_args
 from ..preprocessing.filtering import compute_dataframe_hash, filter_and_collect_cached
 
 # Plotly scatter modes, then bars and boxes
@@ -56,6 +50,7 @@ class SeriesPlot(BaseComponent):
     _supports_stepper = True
 
     _component_type: str = "series_plot"
+    _render_features = ("measure", "image_format", "zoom_identifier")
 
     def __init__(
         self,
@@ -299,14 +294,12 @@ class SeriesPlot(BaseComponent):
             highlight_data = highlight_data.lazy()
         self._highlight_data = highlight_data
 
-        # Render-time options, kept out of the cache config (see core/measure.py)
-        self._measure = validate_measure(measure)
-
-        # Render-time option, kept out of the cache config (see core/image_format.py)
-        self._image_format = validate_image_format(image_format, allow_none=True)
-
-        # Render-time option, kept out of the cache config (see core/zoom.py)
-        self._zoom_identifier = validate_zoom_identifier(zoom_identifier)
+        # Render-time options, kept out of the cache config (see core/render_options.py)
+        self._set_render_options(
+            measure=measure,
+            image_format=image_format,
+            zoom_identifier=zoom_identifier,
+        )
 
         super().__init__(
             cache_id=cache_id,
@@ -575,9 +568,7 @@ class SeriesPlot(BaseComponent):
             args["svgFilename"] = self._svg_filename
         if self._font:
             args["font"] = self._font
-        args.update(measure_args(self._measure))
-        args.update(image_format_args(self._image_format))
-        args.update(zoom_args(self._zoom_identifier))
+        args.update(self._render_option_args())
         if self._view_column:
             args["viewColumn"] = self._view_column
             # Lists keep the order of view_names through JSON
