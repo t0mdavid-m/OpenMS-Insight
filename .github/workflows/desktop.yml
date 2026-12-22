@@ -1,0 +1,129 @@
+name: Desktop
+
+# The Tauri desktop app (desktop/): freeze the example app's engine with
+# PyInstaller, check that it serves, and bundle it with the shell into
+# installers for Linux, macOS and Windows. The installers are the run's
+# artifacts; they are not signed.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "desktop/**"
+      - "openms_insight/hosts/**"
+      - "examples/server_app.py"
+      - "js/**"
+      - ".github/workflows/desktop.yml"
+  push:
+    branches: [main]
+    paths:
+      - "desktop/**"
+      - "openms_insight/hosts/**"
+      - "examples/server_app.py"
+      - "js/**"
+      - ".github/workflows/desktop.yml"
+  workflow_dispatch:
+
+jobs:
+  bundle:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: |
+            js/package-lock.json
+            desktop/package-lock.json
+
+      - name: Build the views
+        run: |
+          cd js
+          npm ci
+          npm run build --workspace @openms-insight/views
+          mkdir -p ../openms_insight/js-component
+          cp -r packages/views/dist ../openms_insight/js-component/
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install the engine and PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install ".[server]" pyinstaller
+
+      - name: Install Tauri's system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+
+      - name: Freeze the engine
+        run: python desktop/sidecar/build.py
+
+      - name: The frozen engine serves
+        run: |
+          sidecar=$(ls desktop/src-tauri/engine/openms-insight-server*)
+          "$sidecar" > ready.txt 2> sidecar.log &
+          pid=$!
+          for _ in $(seq 1 120); do
+            grep -q '^OPENMS_INSIGHT_READY ' ready.txt && break
+            sleep 1
+          done
+          cat ready.txt; cat sidecar.log
+          url=$(sed -n 's/^OPENMS_INSIGHT_READY .*"url": "\([^"]*\)".*/\1/p' ready.txt)
+          test -n "$url"
+          curl -sf "$url" | grep -q 'data-view="spectra"'
+          curl -sf "${url}view/index.html" > /dev/null
+          kill $pid || true
+          # Started again, it serves at once: no unpacking, caches kept
+          OPENMS_INSIGHT_DATA="$RUNNER_TEMP/insight-data" python - "$sidecar" <<'EOF'
+          import subprocess, sys, time
+          for run in range(3):
+              start = time.monotonic()
+              engine = subprocess.Popen([sys.argv[1]], stdout=subprocess.PIPE, text=True)
+              for line in engine.stdout:
+                  if line.startswith("OPENMS_INSIGHT_READY "):
+                      break
+              print(f"run {run + 1}: ready after {time.monotonic() - start:.2f} s")
+              engine.kill()
+              engine.wait()
+          EOF
+
+      - name: Bundle the desktop app
+        run: |
+          cd desktop
+          npm ci
+          npm run build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openms-insight-desktop-${{ runner.os }}
+          path: |
+            desktop/src-tauri/target/release/bundle/*/*.deb
+            desktop/src-tauri/target/release/bundle/*/*.rpm
+            desktop/src-tauri/target/release/bundle/*/*.AppImage
+            desktop/src-tauri/target/release/bundle/*/*.dmg
+            desktop/src-tauri/target/release/bundle/*/*.msi
+            desktop/src-tauri/target/release/bundle/*/*.exe
+          if-no-files-found: error

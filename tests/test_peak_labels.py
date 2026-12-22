@@ -9,10 +9,10 @@ import json
 import pytest
 from component_cases import COMPONENT_CASES, build_kwargs
 
-from openms_insight import LinePlot, MirrorPlot
+from openms_insight import DeconvolvedSpectrum, LinePlot, MirrorPlot
 
 # MirrorPlot is not in COMPONENT_CASES; it is tested on its own below
-LABEL_CLASSES = (LinePlot,)
+LABEL_CLASSES = (LinePlot, DeconvolvedSpectrum)
 LABEL_CASES = [case for case in COMPONENT_CASES if case[0] in LABEL_CLASSES]
 LABEL_IDS = [case[0].__name__ for case in LABEL_CASES]
 OTHER_CASES = [case for case in COMPONENT_CASES if case[0] not in LABEL_CLASSES]
