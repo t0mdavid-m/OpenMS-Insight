@@ -5,7 +5,7 @@ from typing import Any
 import polars as pl
 
 from ..core.base import BaseComponent
-from ..core.image_format import image_format_args, validate_image_format
+from ..core.image_format import image_format_args
 from ..core.registry import register_component
 from ..preprocessing.filtering import filter_and_collect_cached
 
@@ -51,7 +51,10 @@ class Plot3D(BaseComponent):
         signals(key="signals", state_manager=state_manager)
     """
 
+    _supports_stepper = True
+
     _component_type: str = "plot3d"
+    _render_features = ("image_format",)
     _parquet_row_group_size = 4096
 
     def __init__(
@@ -186,8 +189,10 @@ class Plot3D(BaseComponent):
         self._border = border
         self._export_format = export_format
 
-        # Render-time option, kept out of the cache config (see core/image_format.py)
-        self._image_format = validate_image_format(image_format, allow_none=True)
+        # Render-time options, kept out of the cache config (see core/render_options.py)
+        self._set_render_options(
+            image_format=image_format,
+        )
 
         super().__init__(
             cache_id=cache_id,
