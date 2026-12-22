@@ -60,7 +60,7 @@ analysis = [
 # without Streamlit.
 server = [
     "starlette>=0.37",
-    "uvicorn>=0.29",
+    "uvicorn>=0.54.0",
     "websockets>=12",
     "pyarrow>=14",
 ]
@@ -73,7 +73,7 @@ dev = [
     "xlsxwriter>=3.0",
     "openpyxl>=3.0",
     "starlette>=0.37",
-    "uvicorn>=0.29",
+    "uvicorn>=0.54.0",
     "websockets>=12",
     "pyarrow>=14",
     "httpx>=0.27",
