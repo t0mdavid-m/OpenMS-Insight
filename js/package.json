@@ -1,0 +1,14 @@
+{
+  "name": "openms-insight-js",
+  "private": true,
+  "description": "npm workspace of OpenMS-Insight's JavaScript packages: the view protocol (packages/contracts) and the views (packages/views).",
+  "license": "BSD-3-Clause",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "npm run build --workspace @openms-insight/contracts && npm run build --workspace @openms-insight/views && npm run build-lib --workspace @openms-insight/views",
+    "test": "npm test --workspace @openms-insight/contracts",
+    "typecheck": "npm run typecheck --workspace @openms-insight/contracts && npm run type-check --workspace @openms-insight/views"
+  }
+}

@@ -2,7 +2,7 @@
 
 The messages between the engine and a view, independent of the host that carries
 them. Decided in [ADR 0002](adr/0002-host-independent-views.md). This draft is
-derived from what `rendering/bridge.py` and `js-component/src/stores/streamlit-data.ts`
+derived from what `rendering/bridge.py` and `js/packages/views/src/stores/streamlit-data.ts`
 exchange today, with the Streamlit-specific parts moved out.
 
 Types are written in TypeScript in `@openms-insight/contracts`
@@ -13,8 +13,42 @@ to the protocol changes this document, both bindings and the fixtures in one
 pull request.
 
 In the JSON encoding, an Arrow table is `{ "arrow": "<base64 IPC stream>" }`. A
-binary transport may carry the bytes directly; the validators check the JSON
-form.
+transport that carries tables itself leaves `arrow` empty and sends each table
+beside the message; the validators check the JSON form.
+
+## Hosts
+
+Every host speaks this protocol; the views read it through one adapter
+(`js/packages/views/src/host/protocol.ts`), the engine builds it in one place
+(`openms_insight/core/messages.py`).
+
+| Host | Engine to view | View to engine |
+|---|---|---|
+| WebSocket server (`openms_insight.hosts.server`) | one JSON message per render, tables inline; to a view that asks for `tables=binary`, a render with tables as one binary frame (below) | one JSON message per change |
+| Streamlit (`openms_insight.rendering.bridge`) | the render as the component's `message` argument; tables beside it as Streamlit Arrow arguments `table__<name>` and `source__<name>` | the component value `{ seq, messages, frameHeight? }` |
+
+### Binary frames
+
+A view that opens its WebSocket with `tables=binary` in the query is sent each
+render that carries tables as one binary frame; every other message stays JSON
+text. The frame is:
+
+| Bytes | Content |
+|---|---|
+| 0–3 | `H`, a little-endian uint32 |
+| 4 to 4 + `H` | a UTF-8 JSON header `{ message, tables }` |
+| each table's `offset` to `offset + length` | that table's Arrow IPC stream |
+
+`message` is the render with `{ "arrow": "" }` for each table; `tables` lists
+`{ kind, name, offset, length }` for each, `kind` `table` for `data.tables` and
+`source` for `data.delta.sources`, `offset` counted from the frame's start and a
+multiple of 8, so the view reads the columns in place. A table takes a quarter
+fewer bytes than as base64, and the view decodes no text.
+
+Streamlit returns a component's last value on every script run, so the bridge
+applies a value once, by its `seq`. It may also drop a value that a newer one
+replaces before a run reads it; a `select` therefore holds every change against
+the selection the view was sent last, not only the newest one.
 
 ## Identities
 
@@ -44,7 +78,8 @@ transport that answers every message, the engine holds the only copy and assigns
 ```ts
 type ToView =
   | { type: 'render'; view: ViewId; args: ViewArgs; selection: SelectionState
-      data: ViewData | { status: 'awaitingFilter' | 'loading' | 'unchanged'; hash?: DataHash } }
+      data: ViewData | { status: 'awaitingFilter' | 'loading' | 'unchanged'; hash?: DataHash
+                         values?: Record<string, unknown> } }
   | { type: 'selection'; selection: SelectionState }        // selection moved, data did not
   | { type: 'error'; view: ViewId; message: string }
 
@@ -59,12 +94,29 @@ interface ViewArgs {                 // today's componentArgs
 interface ViewData {
   hash: DataHash
   tables: Record<string, ArrowIPC>   // e.g. plotData, tableData
-  plotConfig?: Record<string, unknown>
-  delta?: { base: DataHash; tables: string[] }   // today's _delta
-  pagination?: { page: number; pageSize: number; totalRows: number }
+  values?: Record<string, unknown>   // everything else, as JSON (e.g. _plotConfig, _pagination)
+  delta?: { base: DataHash; sources: Record<string, ArrowIPC> }   // today's _delta
 }
 type ArrowIPC = { arrow: string }    // base64 Arrow IPC stream (JSON encoding)
 ```
+
+`values` keeps the names the views read today (`_plotConfig`, `_pagination`,
+`_navigate_to_page`, ...); typing them per view is the open question on
+`ViewArgs` below.
+
+A table named in `delta.sources` holds only the rows the view does not hold.
+Its source table has columns `s` and `n`, runs of rows in the order of the new
+table: `n` rows of the table of hash `base` from row `s` on (`s >= 0`), or `n` of
+the sent rows from row `-(s + 1)` on (`s < 0`). A view that does not hold `base`
+sends `request`, which is answered with the full data.
+
+### Sending only what a view lacks
+
+A host remembers per view the data hash it sent last. Data of that hash goes as
+`{ status: 'unchanged', hash }`, with any `values` that changed while the data
+did not (a plot's configuration); the server sends a view only a `selection`
+message when its arguments are also those sent last. A `request` makes the host
+forget what it sent, so the answer carries the full data.
 
 ## View to engine
 
@@ -77,10 +129,13 @@ type ToEngine =
   | { type: 'event'; view: ViewId; nonce: string; event: Record<string, unknown> }
 ```
 
-`select.changes` may only hold identifiers in the view's `interactivity` (its
-owned keys). `base` is the `revision` the view last saw; the engine applies the
-change and answers with a new `selection`, so a change from an older base is
-still applied key by key instead of overwriting another view's keys.
+`select.changes` should only hold identifiers the view owns (its `interactivity`,
+a table's pagination key, a sequence view's sequence and modification keys); the
+engine does not enforce that yet. `base` is the `revision` the view last saw,
+counting its own changes; the engine applies the change key by key
+(`StateManager.apply_changes`), moves `revision` past `base`, and answers every
+view of the session, so a change from an older base never overwrites another
+view's keys.
 
 ## Host to view
 

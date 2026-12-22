@@ -8,6 +8,8 @@ import subprocess
 import sys
 import textwrap
 
+import pytest
+
 SCRIPT = textwrap.dedent(
     """
     import sys
@@ -43,12 +45,21 @@ SCRIPT = textwrap.dedent(
     assert table._cache_exists()
     validate_to_engine({"type": "request", "view": "no_streamlit_table"})
 
-    try:
-        openms_insight.defer_reruns
-    except ImportError:
-        pass
-    else:
-        raise AssertionError("defer_reruns imported without Streamlit")
+    # Streamlit-only code names the extra to install instead of failing with a
+    # bare "No module named 'streamlit'".
+    hint = 'pip install "openms-insight[streamlit]"'
+
+    def fails_with_hint(call):
+        try:
+            call()
+        except ImportError as e:
+            assert hint in str(e), str(e)
+        else:
+            raise AssertionError(f"{call} ran without Streamlit")
+
+    fails_with_hint(lambda: openms_insight.defer_reruns)
+    fails_with_hint(table)  # drawn outside a host's session store
+    fails_with_hint(StateManager)
 
     assert "streamlit" not in sys.modules
     assert store["svc_state"]["selections"] == {"spectrum": 1}
@@ -69,6 +80,7 @@ def test_engine_imports_and_runs_without_streamlit(tmp_path):
 
 
 def test_streamlit_exports_still_resolve():
+    pytest.importorskip("streamlit")
     import openms_insight
     from openms_insight.rendering import bridge
 

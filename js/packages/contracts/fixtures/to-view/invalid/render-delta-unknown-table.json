@@ -28,9 +28,11 @@
     },
     "delta": {
       "base": "x",
-      "tables": [
-        "tableData"
-      ]
+      "sources": {
+        "tableData": {
+          "arrow": "QVJST1cx"
+        }
+      }
     }
   }
 }
