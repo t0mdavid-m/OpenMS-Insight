@@ -7,6 +7,10 @@
 Click a scan in the table: the spectrum below shows its peaks. With the views
 built as a library (npm run build-lib in js/packages/views), the same views are also
 at http://127.0.0.1:8000/elements as <openms-insight-view> custom elements.
+
+The same app in the desktop shell (desktop/README.md):
+
+    python -m openms_insight.hosts.desktop examples/server_app.py:app
 """
 
 import sys
@@ -52,6 +56,14 @@ def build(cache_path: str) -> InsightServer:
         ),
     )
     return server
+
+
+def app() -> InsightServer:
+    """The app for the desktop shell, with its caches where the shell keeps
+    them (a temporary folder outside an installed app)."""
+    from openms_insight.hosts.desktop import data_dir
+
+    return build(str(data_dir("example")))
 
 
 if __name__ == "__main__":

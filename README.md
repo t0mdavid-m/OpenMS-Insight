@@ -1321,6 +1321,14 @@ Views with the same `server` and `session` share their selections. Vue is
 bundled. `server.run(lib_dir="js/packages/views/lib")` also serves the library and a
 page at `/elements` that shows every view this way.
 
+The same app runs as a desktop app, in a native window that starts the server
+itself: [`desktop/`](desktop/README.md) holds a Tauri shell and a script that
+packs an app into an installer for Linux, macOS or Windows.
+
+```bash
+python -m openms_insight.hosts.desktop examples/server_app.py:app  # the server the window shows
+```
+
 ## Differential Expression Analysis
 
 `openms_insight.analysis` is the pipeline that feeds `VolcanoPlot`, `PCAPlot` and
