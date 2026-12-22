@@ -1,9 +1,22 @@
 {
   "name": "@openms-insight/contracts",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0",
   "description": "The view protocol of OpenMS-Insight: message types and validators shared by the views, the hosts and the Python engine. No UI, no transport, no runtime dependencies.",
   "license": "BSD-3-Clause",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/t0mdavid-m/OpenMS-Insight.git",
+    "directory": "js/packages/contracts"
+  },
+  "homepage": "https://github.com/t0mdavid-m/OpenMS-Insight/tree/main/js/packages/contracts#readme",
+  "bugs": "https://github.com/t0mdavid-m/OpenMS-Insight/issues",
+  "keywords": [
+    "openms",
+    "mass-spectrometry",
+    "proteomics",
+    "visualization",
+    "protocol"
+  ],
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -11,17 +24,29 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
-    }
+    },
+    "./fixtures/*": "./fixtures/*",
+    "./package.json": "./package.json"
   },
-  "files": ["dist", "src", "fixtures"],
+  "files": [
+    "dist",
+    "src",
+    "fixtures"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "prepublishOnly": "npm run typecheck && npm test && npm run build",
+    "prepack": "node -e \"require('node:fs').copyFileSync('../../../LICENSE','LICENSE')\""
   },
   "devDependencies": {
     "@types/node": "^20.12.12",
     "typescript": "~5.4.5",
     "vitest": "^2.1.9"
+  },
+  "sideEffects": false,
+  "publishConfig": {
+    "access": "public"
   }
 }

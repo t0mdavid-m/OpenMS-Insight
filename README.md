@@ -1028,7 +1028,7 @@ These choices last while the component is on the page; they are not kept in the
 state.
 
 **In a component of your own.** The pieces are not tied to these components. In
-`js-component/src`:
+`js/packages/views/src`:
 
 - `utils/plotTools.ts`: a `PlotTool` with `menu` (sections of kind `choice`,
   `toggles` or `range`) opens that menu instead of running.
@@ -1319,7 +1319,8 @@ extra does not install it.
 
 The views also come as a custom element, `<openms-insight-view>`, for any web
 page or framework (React, Angular, plain HTML). Build the library with
-`npm run build-lib` in `js-component` (output in `js-component/lib/`), then:
+`npm run build-lib` in `js/packages/views` (output in `js/packages/views/lib/`),
+or install it from npm as `@openms-insight/views`, then:
 
 ```html
 <link rel="stylesheet" href="lib/openms-insight-views.css">
@@ -1329,7 +1330,7 @@ page or framework (React, Angular, plain HTML). Build the library with
 ```
 
 Views with the same `server` and `session` share their selections. Vue is
-bundled. `server.run(lib_dir="js-component/lib")` also serves the library and a
+bundled. `server.run(lib_dir="js/packages/views/lib")` also serves the library and a
 page at `/elements` that shows every view this way.
 
 The same app runs as a desktop app, in a native window that starts the server
@@ -1520,8 +1521,12 @@ For a comprehensive guide to the internal architecture, conventions, and pitfall
 
 ### Building the Vue Component
 
+The JavaScript packages live in one npm workspace under `js/`:
+`js/packages/contracts` (the view protocol) and `js/packages/views` (the Vue
+views: the Streamlit bundle in `dist/`, the custom element library in `lib/`).
+
 ```bash
-cd js-component
+cd js
 npm install
 npm run build
 ```
@@ -1530,7 +1535,7 @@ npm run build
 
 ```bash
 # Terminal 1: Vue dev server
-cd js-component
+cd js/packages/views
 npm run dev
 
 # Terminal 2: Streamlit with dev mode
@@ -1552,9 +1557,10 @@ SVC_DEBUG_HASH=true streamlit run app.py
 pip install -e ".[dev]"
 pytest tests/ -v
 
-# TypeScript type checking
-cd js-component
-npm run type-check
+# TypeScript type checking and the protocol's tests
+cd js
+npm run typecheck
+npm test
 ```
 
 ### Linting and Formatting
@@ -1565,7 +1571,7 @@ ruff check .
 ruff format .
 
 # JavaScript/TypeScript
-cd js-component
+cd js/packages/views
 npm run lint
 npm run format
 ```

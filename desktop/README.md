@@ -39,8 +39,8 @@ with its views built:
 
 ```bash
 pip install -e ".[server]"
-(cd js-component && npm ci && npm run build)
-mkdir -p openms_insight/js-component && cp -r js-component/dist openms_insight/js-component/
+(cd js && npm ci && npm run build --workspace @openms-insight/views)
+mkdir -p openms_insight/js-component && cp -r js/packages/views/dist openms_insight/js-component/
 
 cd desktop
 npm ci
@@ -66,7 +66,7 @@ The built shell takes the app the same way
 (`openms-insight-desktop path/to/app.py:app`), or from `OPENMS_INSIGHT_APP`.
 `OPENMS_INSIGHT_PYTHON` names the Python to run it with (default `python3`,
 `python` on Windows). Further arguments go to the engine: `--lib
-js-component/lib --elements` shows the views as `<openms-insight-view>`
+js/packages/views/lib --elements` shows the views as `<openms-insight-view>`
 elements in one document instead of iframes.
 
 Without Tauri, the engine runs on its own and prints its address:

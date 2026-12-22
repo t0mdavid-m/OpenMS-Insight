@@ -2,7 +2,7 @@
 
 LinePlot, MirrorPlot and DeconvolvedSpectrum take ``peak_labels``, on by default: a "Label peaks"
 button in the Plotly mode bar with which a clicked peak gets a text of the
-user's choosing (see ``js-component/src/composables/usePeakLabels.ts``). The
+user's choosing (see ``js/packages/views/src/composables/usePeakLabels.ts``). The
 labels live in the browser, per spectrum, for as long as the plot is on the
 page, and they are part of the image download.
 

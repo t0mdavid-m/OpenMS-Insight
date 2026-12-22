@@ -385,7 +385,7 @@ class InsightServer:
 
         Args:
             lib_dir: The views built as a library (``npm run build-lib`` in
-                js-component, its ``lib/`` folder). Given, the app also serves
+                js/packages/views, its ``lib/`` folder). Given, the app also serves
                 it at ``/lib/`` and a page at ``/elements`` that shows the
                 views as ``<openms-insight-view>`` custom elements in one
                 document instead of iframes.
@@ -398,7 +398,9 @@ class InsightServer:
         except ImportError as err:
             raise _install_hint() from err
         if not (DIST / "index.html").exists():
-            raise FileNotFoundError(f"No built views at {DIST}: build js-component")
+            raise FileNotFoundError(
+                f"No built views at {DIST}: build js/packages/views"
+            )
 
         async def page(request: Any) -> HTMLResponse:
             return HTMLResponse(self._page())

@@ -25,3 +25,6 @@ coverage
 
 # TypeScript cache
 *.tsbuildinfo
+
+# Copied from the repository root when packing
+/LICENSE

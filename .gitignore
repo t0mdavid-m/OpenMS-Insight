@@ -54,7 +54,7 @@ yarn-debug.log*
 yarn-error.log*
 
 # Vue/Vite build output
-js-component/dist/
+js/packages/views/dist/
 
 # OS
 .DS_Store

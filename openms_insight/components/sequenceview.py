@@ -318,7 +318,7 @@ DEFAULT_ANNOTATION_CONFIG = {
 
 # Mass shifts matched alongside each ion when neutral losses or proton
 # loss/addition are enabled. Kept in step with extraFragmentTypeObject in
-# js-component/src/components/sequence/modification.ts.
+# js/packages/views/src/components/sequence/modification.ts.
 NEUTRAL_LOSSES = [("-H2O", -18.0105646863), ("-NH3", -17.0265491015)]
 PROTON_SHIFTS = [("-H", -1.0078250319), ("+H", 1.0078250319)]
 

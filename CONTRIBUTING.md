@@ -32,8 +32,8 @@ Before adding a component, check that it belongs here: a component must make sen
 # Python package with dev dependencies
 pip install -e ".[dev]"
 
-# Vue frontend
-cd js-component
+# JavaScript packages (one npm workspace: contracts and views)
+cd js
 npm install
 ```
 
@@ -43,7 +43,7 @@ Run two terminals side by side:
 
 ```bash
 # Terminal 1: Vite dev server (port 5173)
-cd js-component && npm run dev
+cd js/packages/views && npm run dev
 
 # Terminal 2: Streamlit with dev mode
 cd ../example_app
@@ -68,7 +68,7 @@ ruff format .              # Format
 mypy openms_insight        # Type check
 
 # Vue/TypeScript
-cd js-component
+cd js/packages/views
 npm run type-check         # vue-tsc
 npm run lint               # ESLint with auto-fix
 npm run format             # Prettier
@@ -85,9 +85,9 @@ pytest -k "heatmap"                   # Tests matching pattern
 ### Production Build
 
 ```bash
-cd js-component && npm run build && cd ..
+cd js && npm ci && npm run build && cd ..
 mkdir -p openms_insight/js-component
-cp -r js-component/dist openms_insight/js-component/
+cp -r js/packages/views/dist openms_insight/js-component/
 python -m build
 ```
 
@@ -486,7 +486,7 @@ __all__ = [
 
 ### Step 5: Create the Vue Component
 
-Create a new file in `js-component/src/components/`, for example `my/MyComponent.vue`.
+Create a new file in `js/packages/views/src/components/`, for example `my/MyComponent.vue`.
 
 Your Vue component receives data and config via these stores and props. It needs to handle **both directions** of interactivity: setting selections on click, and highlighting the current selection (which may have been set by another component).
 
@@ -602,7 +602,7 @@ Key points:
 
 ### Step 6: Define TypeScript Interfaces
 
-Add your component's type definition in `js-component/src/types/component.ts`:
+Add your component's type definition in `js/packages/views/src/types/component.ts`:
 
 ```typescript
 export interface MyComponentArgs extends BaseComponentArgs {
@@ -619,7 +619,7 @@ Then add it to the `ComponentArgs` union type at the bottom of the file.
 
 ### Step 7: Register in App.vue
 
-Import your component and add it to the `currentComponent` computed switch in `js-component/src/App.vue`:
+Import your component and add it to the `currentComponent` computed switch in `js/packages/views/src/App.vue`:
 
 ```typescript
 import MyComponent from './components/my/MyComponent.vue'
@@ -665,7 +665,7 @@ This diagram shows how Python's component name connects to the Vue component:
 - **UI framework**: Vuetify 3 for menus, buttons, dialogs; MDI icons (`mdi-filter`, `mdi-download`, etc.)
 - **Theming**: Read theme from `streamlitDataStore.theme` and apply to Plotly layouts (`paper_bgcolor`, `plot_bgcolor`, `font.color`)
 - **Scoped CSS**: Use `<style scoped>` for component isolation
-- **Types**: Define component-specific interfaces in `js-component/src/types/component.ts`
+- **Types**: Define component-specific interfaces in `js/packages/views/src/types/component.ts`
 
 ### Full Screen and the Panel View
 
@@ -761,10 +761,10 @@ Study these to understand common patterns:
 | `preprocessing/filtering.py` | `filter_and_collect_cached()`, `compute_dataframe_hash()`, type optimization |
 | `preprocessing/compression.py` | 2D downsampling for scatter/heatmap components |
 | `rendering/bridge.py` | `render_component()` — the bridge between Python and Vue |
-| `js-component/src/App.vue` | Component router — register new Vue components here |
-| `js-component/src/stores/streamlit-data.ts` | Arrow data reception in Vue |
-| `js-component/src/stores/selection.ts` | Selection state store (Pinia) |
-| `js-component/src/types/component.ts` | TypeScript interfaces for component args |
+| `js/packages/views/src/App.vue` | Component router — register new Vue components here |
+| `js/packages/views/src/stores/streamlit-data.ts` | Arrow data reception in Vue |
+| `js/packages/views/src/stores/selection.ts` | Selection state store (Pinia) |
+| `js/packages/views/src/types/component.ts` | TypeScript interfaces for component args |
 
 ---
 
@@ -950,7 +950,7 @@ def test_reconstruction(self, mock_streamlit, sample_mycomponent_data, tmp_path)
 4. **Run Vue type checking** after any changes to Vue components or TypeScript interfaces:
 
 ```bash
-cd js-component && npm run type-check
+cd js/packages/views && npm run type-check
 ```
 
 ---
