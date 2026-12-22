@@ -24,8 +24,26 @@ Every host speaks this protocol; the views read it through one adapter
 
 | Host | Engine to view | View to engine |
 |---|---|---|
-| WebSocket server (`openms_insight.hosts.server`) | one JSON message per render, tables inline | one JSON message per change |
+| WebSocket server (`openms_insight.hosts.server`) | one JSON message per render, tables inline; to a view that asks for `tables=binary`, a render with tables as one binary frame (below) | one JSON message per change |
 | Streamlit (`openms_insight.rendering.bridge`) | the render as the component's `message` argument; tables beside it as Streamlit Arrow arguments `table__<name>` and `source__<name>` | the component value `{ seq, messages, frameHeight? }` |
+
+### Binary frames
+
+A view that opens its WebSocket with `tables=binary` in the query is sent each
+render that carries tables as one binary frame; every other message stays JSON
+text. The frame is:
+
+| Bytes | Content |
+|---|---|
+| 0–3 | `H`, a little-endian uint32 |
+| 4 to 4 + `H` | a UTF-8 JSON header `{ message, tables }` |
+| each table's `offset` to `offset + length` | that table's Arrow IPC stream |
+
+`message` is the render with `{ "arrow": "" }` for each table; `tables` lists
+`{ kind, name, offset, length }` for each, `kind` `table` for `data.tables` and
+`source` for `data.delta.sources`, `offset` counted from the frame's start and a
+multiple of 8, so the view reads the columns in place. A table takes a quarter
+fewer bytes than as base64, and the view decodes no text.
 
 Streamlit returns a component's last value on every script run, so the bridge
 applies a value once, by its `seq`. It may also drop a value that a newer one

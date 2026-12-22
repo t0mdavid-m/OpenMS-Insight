@@ -1,12 +1,15 @@
 /**
  * The WebSocket host: the view talks to openms_insight.hosts.server over one
- * WebSocket, in the messages of the view protocol (./protocol), with tables as
- * base64 Arrow IPC in the messages.
+ * WebSocket, in the messages of the view protocol (./protocol). It asks for
+ * tables in binary frames (`tables=binary`): a render with tables comes as one
+ * frame holding the message and the tables' Arrow bytes (readFrame); any other
+ * message as JSON text, with a table as base64 Arrow IPC.
  */
 
+import { tableFromIPC } from 'apache-arrow'
 import type { ToEngine } from '@openms-insight/contracts'
 import type { HostTable, RenderUpdate, Theme, ViewHost } from '.'
-import { DecodedTable, ProtocolAdapter } from './protocol'
+import { DecodedTable, ProtocolAdapter, decodeInline, type ResolveTable } from './protocol'
 
 const LIGHT: Theme = {
   base: 'light',
@@ -45,10 +48,45 @@ export function frameOptions(location: Location = window.location): WsHostOption
   }
 }
 
+interface FrameTable {
+  kind: 'table' | 'source'
+  name: string
+  offset: number
+  length: number
+}
+
+/**
+ * A binary frame of the server (openms_insight.hosts.server.binary_frame): a
+ * little-endian uint32, the length of a JSON header `{ message, tables }`, the
+ * header, then each table's Arrow IPC bytes at its offset. Returns the message
+ * and the resolver of its tables, which reads them in place.
+ */
+export function readFrame(buffer: ArrayBuffer): {
+  message: unknown
+  resolve: ResolveTable
+} {
+  const length = new DataView(buffer).getUint32(0, true)
+  const header = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 4, length))) as {
+    message: unknown
+    tables: FrameTable[]
+  }
+  const tables = new Map(header.tables.map((t) => [`${t.kind}:${t.name}`, t]))
+  const resolve: ResolveTable = (payload, place) => {
+    const table = tables.get(`${place.kind}:${place.name}`)
+    if (table === undefined) return decodeInline(payload, place)
+    return new DecodedTable(tableFromIPC(new Uint8Array(buffer, table.offset, table.length)))
+  }
+  return { message: header.message, resolve }
+}
+
 export function createWsHost(options: WsHostOptions): ViewHost {
   const { view, session } = options
   const base = new URL(options.url)
-  base.search = new URLSearchParams({ view, session }).toString()
+  base.search = new URLSearchParams({
+    view,
+    session,
+    tables: 'binary',
+  }).toString()
 
   const adapter = new ProtocolAdapter(view)
   const handlers = new Set<(update: RenderUpdate) => void>()
@@ -63,11 +101,18 @@ export function createWsHost(options: WsHostOptions): ViewHost {
 
   const connect = () => {
     socket = new WebSocket(base.toString())
+    socket.binaryType = 'arraybuffer'
     socket.onopen = () => {
       for (const message of pending.splice(0)) socket?.send(message)
     }
-    socket.onmessage = (event: MessageEvent<string>) => {
-      const args = adapter.toRender(JSON.parse(event.data))
+    socket.onmessage = (event: MessageEvent<string | ArrayBuffer>) => {
+      let args: Record<string, unknown> | null
+      if (typeof event.data === 'string') {
+        args = adapter.toRender(JSON.parse(event.data))
+      } else {
+        const { message, resolve } = readFrame(event.data)
+        args = adapter.toRender(message, resolve)
+      }
       if (args === null) return
       const update: RenderUpdate = { args, theme: LIGHT }
       for (const handler of handlers) handler(update)

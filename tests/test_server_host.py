@@ -294,3 +294,119 @@ def test_elements_page_serves_the_views_library(app, tmp_path, dist):
 def test_missing_views_library_is_reported(dist, tmp_path):
     with pytest.raises(FileNotFoundError, match="build-lib"):
         InsightServer().app(lib_dir=tmp_path / "nowhere")
+
+
+def _read_frame(frame: bytes) -> tuple[dict, dict]:
+    """A binary frame's message, and its tables by (kind, name)."""
+    import struct
+
+    (length,) = struct.unpack_from("<I", frame)
+    header = json.loads(frame[4 : 4 + length])
+    tables = {}
+    for entry in header["tables"]:
+        assert entry["offset"] % 8 == 0  # read in place by the browser
+        raw = frame[entry["offset"] : entry["offset"] + entry["length"]]
+        tables[(entry["kind"], entry["name"])] = pa.ipc.open_stream(raw).read_all()
+    return validate_to_view(header["message"]), tables
+
+
+def test_binary_frame_carries_tables_beside_the_message():
+    from openms_insight.core.messages import arrow_ipc
+
+    message = {
+        "type": "render",
+        "view": "map",
+        "args": {"component": "PlotlyHeatmap", "interactivity": {}, "filters": {}},
+        "selection": {"session": "s", "revision": 0, "values": {}},
+        "data": {
+            "hash": "h",
+            "tables": {"a": {"arrow": ""}},
+            "delta": {"base": "g", "sources": {"a": {"arrow": ""}}},
+        },
+    }
+    frame = server_module.binary_frame(
+        message,
+        [
+            ("table", "a", arrow_ipc(pl.DataFrame({"x": [1.0, 2.0, 3.0]}))),
+            ("source", "a", arrow_ipc(pl.DataFrame({"s": [0], "n": [3]}))),
+        ],
+    )
+    read, tables = _read_frame(frame)
+    assert read == message
+    assert tables[("table", "a")]["x"].to_pylist() == [1.0, 2.0, 3.0]
+    assert tables[("source", "a")].to_pydict() == {"s": [0], "n": [3]}
+
+
+def test_a_view_asking_for_binary_gets_tables_in_binary_frames(url):
+    with (
+        connect(f"{url}/ws?view=spectra&session=bin&tables=binary") as table,
+        connect(f"{url}/ws?view=spectrum&session=bin&tables=binary") as plot,
+    ):
+        frame = table.recv(timeout=20)
+        assert isinstance(frame, bytes)
+        message, tables = _read_frame(frame)
+        assert message["data"]["tables"]["tableData"] == {"arrow": ""}
+        assert tables[("table", "tableData")].num_rows == 2
+        message, tables = _read_frame(plot.recv(timeout=20))
+        assert tables[("table", "plotData")]["intensity"].to_pylist() == [1.0, 2.0]
+
+        # A message without tables stays text
+        _select(table, "spectra", message["selection"]["revision"], spectrum=2)
+        assert _message(table)["type"] == "selection"
+        _, tables = _read_frame(plot.recv(timeout=20))
+        assert tables[("table", "plotData")]["intensity"].to_pylist() == [30.0, 40.0]
+
+
+def _counting(component, monkeypatch) -> list:
+    calls = []
+    prepare = component._prepare_vue_data
+
+    def counted(state):
+        calls.append(dict(state))
+        return prepare(state)
+
+    monkeypatch.setattr(component, "_prepare_vue_data", counted)
+    return calls
+
+
+def test_prepared_data_is_reused_while_its_state_is_unchanged(tmp_path, monkeypatch):
+    from openms_insight.core.session import use_session_store
+    from openms_insight.core.state import StateManager
+
+    peaks = pl.DataFrame(
+        {"scan_id": [1, 1, 2], "mz": [1.0, 2.0, 3.0], "intensity": [1.0, 2.0, 3.0]}
+    )
+    plot = LinePlot(
+        cache_id="srv_reuse",
+        cache_path=str(tmp_path),
+        data=peaks.lazy(),
+        filters={"spectrum": "scan_id"},
+        x_column="mz",
+        y_column="intensity",
+    )
+    server = InsightServer()
+    server.add("plot", plot)
+    calls = _counting(plot, monkeypatch)
+    store: dict = {}
+    link = server_module._Link(socket=None)
+    with use_session_store(store):
+        StateManager().set_selection("spectrum", 1)
+        first = server._render("s", "plot", link)
+        assert first["type"] == "render" and len(calls) == 1
+        # A selection the plot does not depend on: no recomputation
+        StateManager().set_selection("other", 5)
+        assert server._render("s", "plot", link)["type"] == "selection"
+        # A view that lost its data gets it in full, from what was prepared
+        link.sent = link.args = None
+        again = server._render("s", "plot", link)
+        assert again["data"]["hash"] == first["data"]["hash"]
+        assert len(calls) == 1
+        # Its filter moves: prepared again
+        StateManager().set_selection("spectrum", 2)
+        moved = server._render("s", "plot", link)
+        assert moved["data"]["hash"] != first["data"]["hash"]
+        assert len(calls) == 2
+        # Annotations or an event may change data beyond the state
+        server._apply("plot", {"type": "event", "event": {}})
+        server._render("s", "plot", link)
+        assert len(calls) == 3
