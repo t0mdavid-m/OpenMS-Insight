@@ -171,8 +171,9 @@ This is the core pattern. One component's click output becomes another component
 │                                                              │
 │   selections: { "spectrum": 42 }                             │
 │                                                              │
-│   2. Table click ──► set_selection("spectrum", 42)           │
-│      ──► st.rerun() ──► All components re-render             │
+│   2. Table click ──► script run ──► set_selection(           │
+│      "spectrum", 42) before any view draws ──► every         │
+│      view gets it, and its new data, in that run             │
 └──────────────────────────────────────────────────────────────┘
 ```
 
