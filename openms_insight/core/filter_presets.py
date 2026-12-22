@@ -2,7 +2,7 @@
 
 A preset that is on keeps only the rows matching all of its conditions. The
 same shape is used by ``Table(filter_presets=...)`` and by the fragment table
-of the sequence view (``js-component/src/components/filterPresets.ts``).
+of the sequence view (``js/packages/views/src/components/filterPresets.ts``).
 """
 
 from typing import Any

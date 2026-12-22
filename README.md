@@ -9,6 +9,7 @@ Interactive visualization components for mass spectrometry data in Streamlit, ba
 ## Features
 
 - **Cross-component selection linking** via shared identifiers
+- **Full screen with a linked panel** on every component: from full screen, show the view at full height beside the page's other views, open linked views over it as windows, or every linked view side by side and arrange them (see [CONTRIBUTING.md](CONTRIBUTING.md#full-screen-and-the-panel-view))
 - **Memory-efficient preprocessing** via subprocess isolation
 - **Automatic disk caching** with config-based invalidation
 - **Cache reconstruction** - components can be restored from cache without re-specifying configuration
@@ -25,14 +26,24 @@ Interactive visualization components for mass spectrometry data in Streamlit, ba
 - **3D plot component** drawing points as stems (e.g. isotope peaks across charge states) or as traces (e.g. the mass traces of a feature)
 - **Protein sequence view component** with matched fragment ions, tag coverage, truncations, modifications and internal fragments, linked to a fragment table
 - **Protein structure view component** (3Dmol.js) colouring a PDB or mmCIF structure by the fragment evidence of a sequence entry, with in-view upload and removal of structure files
-- **Batched reruns** (`defer_reruns()`) so a click across many linked components costs one script rerun
+- **One script run per click**: a click is applied before any view draws, and each linked view gets its new data in that same run, so it costs no rerun. `defer_reruns()` batches the reruns still needed when a component changes the state after views above it drew (e.g. a table below them selecting its first row) into one
 - **Differential expression analysis** (`openms_insight.analysis`) - filtering, imputation, normalization, statistical testing and GO enrichment over Polars LazyFrames
 
 ## Installation
 
+For a Streamlit app:
+
 ```bash
-pip install openms-insight
+pip install "openms-insight[streamlit]"
 ```
+
+Streamlit is an optional dependency since 0.8.0. A plain
+`pip install openms-insight` installs the engine (components, caches, selection
+state) without it, for the [WebSocket server](#without-streamlit) or other hosts.
+Apps that installed `openms-insight` and relied on it to bring in Streamlit need
+the `streamlit` extra, or `streamlit` in their own requirements. Drawing a
+component without Streamlit installed raises an `ImportError` that names the
+extra.
 
 GO enrichment ([`openms_insight.analysis.enrichment`](#go-enrichment)) needs two
 additional packages:
@@ -42,7 +53,8 @@ pip install "openms-insight[analysis]"
 ```
 
 Everything else - every component, and the rest of `openms_insight.analysis` -
-works with the base install.
+works with the base install plus the extra of the host that draws it
+(`streamlit` or `server`).
 
 ## Quick Start
 
@@ -1018,7 +1030,7 @@ These choices last while the component is on the page; they are not kept in the
 state.
 
 **In a component of your own.** The pieces are not tied to these components. In
-`js-component/src`:
+`js/packages/views/src`:
 
 - `utils/plotTools.ts`: a `PlotTool` with `menu` (sections of kind `choice`,
   `toggles` or `range`) opens that menu instead of running.
@@ -1304,11 +1316,13 @@ server.run(port=8000)  # http://127.0.0.1:8000
 Each browser tab gets its own selection state, and a click in one view redraws
 the linked views directly, without rerunning a script. A complete example is
 [`examples/server_app.py`](examples/server_app.py). The engine, the components
-and their caches import and run without Streamlit installed.
+and their caches import and run without Streamlit installed, and the `server`
+extra does not install it.
 
 The views also come as a custom element, `<openms-insight-view>`, for any web
 page or framework (React, Angular, plain HTML). Build the library with
-`npm run build-lib` in `js-component` (output in `js-component/lib/`), then:
+`npm run build-lib` in `js/packages/views` (output in `js/packages/views/lib/`),
+or install it from npm as `@openms-insight/views`, then:
 
 ```html
 <link rel="stylesheet" href="lib/openms-insight-views.css">
@@ -1318,8 +1332,16 @@ page or framework (React, Angular, plain HTML). Build the library with
 ```
 
 Views with the same `server` and `session` share their selections. Vue is
-bundled. `server.run(lib_dir="js-component/lib")` also serves the library and a
+bundled. `server.run(lib_dir="js/packages/views/lib")` also serves the library and a
 page at `/elements` that shows every view this way.
+
+The same app runs as a desktop app, in a native window that starts the server
+itself: [`desktop/`](desktop/README.md) holds a Tauri shell and a script that
+packs an app into an installer for Linux, macOS or Windows.
+
+```bash
+python -m openms_insight.hosts.desktop examples/server_app.py:app  # the server the window shows
+```
 
 ## Differential Expression Analysis
 
@@ -1501,8 +1523,12 @@ For a comprehensive guide to the internal architecture, conventions, and pitfall
 
 ### Building the Vue Component
 
+The JavaScript packages live in one npm workspace under `js/`:
+`js/packages/contracts` (the view protocol) and `js/packages/views` (the Vue
+views: the Streamlit bundle in `dist/`, the custom element library in `lib/`).
+
 ```bash
-cd js-component
+cd js
 npm install
 npm run build
 ```
@@ -1511,7 +1537,7 @@ npm run build
 
 ```bash
 # Terminal 1: Vue dev server
-cd js-component
+cd js/packages/views
 npm run dev
 
 # Terminal 2: Streamlit with dev mode
@@ -1533,9 +1559,10 @@ SVC_DEBUG_HASH=true streamlit run app.py
 pip install -e ".[dev]"
 pytest tests/ -v
 
-# TypeScript type checking
-cd js-component
-npm run type-check
+# TypeScript type checking and the protocol's tests
+cd js
+npm run typecheck
+npm test
 ```
 
 ### Linting and Formatting
@@ -1546,7 +1573,7 @@ ruff check .
 ruff format .
 
 # JavaScript/TypeScript
-cd js-component
+cd js/packages/views
 npm run lint
 npm run format
 ```
