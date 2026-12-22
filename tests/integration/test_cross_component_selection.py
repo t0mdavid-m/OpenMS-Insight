@@ -22,6 +22,7 @@ from unittest.mock import Mock, patch
 
 import polars as pl
 import pytest
+from view_values import from_state
 
 from openms_insight import Table
 from openms_insight.core.state import StateManager
@@ -89,7 +90,7 @@ def create_vue_response(
     if vue_data_hash is not None:
         result["_vueDataHash"] = vue_data_hash
 
-    return result
+    return from_state(result)
 
 
 # =============================================================================

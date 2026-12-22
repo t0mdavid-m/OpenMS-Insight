@@ -5,23 +5,9 @@ from typing import Any
 import polars as pl
 
 from ..core.base import BaseComponent
-from ..core.image_format import image_format_args, validate_image_format
-from ..core.keep_zoom import keep_zoom_args, validate_keep_zoom
-from ..core.measure import (
-    DEFAULT_MEASURE_TOLERANCE,
-    measure_args,
-    validate_measure,
-    validate_measure_residues,
-    validate_measure_tolerance,
-)
+from ..core.measure import DEFAULT_MEASURE_TOLERANCE
 from ..core.registry import register_component
 from ..core.tag_ladder import ladder_steps
-from ..core.top_peak_labels import (
-    top_peak_label_args,
-    validate_show_top_peak_labels,
-    validate_top_peak_labels,
-)
-from ..core.zoom import validate_zoom_identifier, zoom_args
 from ..preprocessing.filtering import filter_and_collect_cached
 
 # What each view draws and what it is called
@@ -90,6 +76,16 @@ class DeconvolvedSpectrum(BaseComponent):
     _supports_stepper = True
 
     _component_type: str = "deconvolved_spectrum"
+    _render_features = (
+        "measure",
+        "measure_residues",
+        "peak_labels",
+        "image_format",
+        "keep_zoom",
+        "top_peak_labels",
+        "zoom_identifier",
+        "x_markers",
+    )
     # One row holds a whole spectrum: keep row groups small so that selecting a
     # spectrum reads a few spectra rather than a large slice of the run.
     _parquet_row_group_size = 64
@@ -119,12 +115,15 @@ class DeconvolvedSpectrum(BaseComponent):
         measure: bool = True,
         measure_tolerance: float = DEFAULT_MEASURE_TOLERANCE,
         measure_residues: dict[str, float] | None = None,
+        peak_labels: bool = True,
         image_format: str | None = None,
         keep_zoom: bool = False,
         top_peak_labels: int = 10,
         show_top_peak_labels: bool = False,
         fragment_matches_identifier: str | None = None,
         zoom_identifier: str | None = None,
+        x_markers: dict[str, float] | list[dict[str, Any]] | None = None,
+        x_marker_tolerance: float | None = None,
         **kwargs,
     ):
         """
@@ -179,6 +178,13 @@ class DeconvolvedSpectrum(BaseComponent):
                 (default 0.02); a difference matches within twice this.
             measure_residues: Extra named masses to match besides the 20
                 standard residues, e.g. ``{"M(Oxidation)": 147.0354}``.
+            peak_labels: Show a "Label peaks" button in the plot toolbar
+                (default True; False hides it). In label mode, clicking a mass
+                (or a raw peak) opens a text box for your own label (Enter
+                keeps it, Esc closes); clicking a label changes it, and an
+                empty text removes it. Labels are kept per spectrum while the
+                plot is on the page and are included in the image download.
+                Render-time only: not part of the cache.
             image_format: Format of the image download: 'svg', 'png', 'jpeg'
                 or 'webp'. None (default) follows
                 ``openms_insight.set_image_format()`` (default 'svg') when the
@@ -208,6 +214,15 @@ class DeconvolvedSpectrum(BaseComponent):
                 in the browser). The plot reports its ranges there after a zoom
                 or pan and zooms to a value set there, e.g. by a saved view.
                 Render-time only: not part of the cache.
+            x_markers: Positions on the x axis (mass, or m/z in the raw-peak
+                views) to mark, as ``{label: x}`` or a list of ``{'x', 'label',
+                'color'}`` dicts (default None). Each gets a dotted guide in
+                its own colour and its label; a Markers button hides them.
+                Render-time only: not part of the cache.
+            x_marker_tolerance: With a number (x units), the most intense
+                mass or peak within it of a marker gets a dot and the marker's
+                label (default None: guides only). Render-time only: not part
+                of the cache.
             **kwargs: Additional configuration options.
         """
         if view not in VIEWS:
@@ -230,26 +245,29 @@ class DeconvolvedSpectrum(BaseComponent):
         self._envelope: dict[str, Any] | None = None
         # Isolation window marked in the m/z views (set per render, not cached)
         self._isolation_window: dict[str, float] | None = None
+        # Groups of raw peaks coloured and labelled (set per render, not cached)
+        self._peak_groups: list[dict[str, Any]] | None = None
+        self._peak_group_legend: list[dict[str, str]] | None = None
+        self._peak_group_identifier: str | None = None
+        self._peak_group_selected_color: str | None = None
 
-        # Render-time options, kept out of the cache config (see core/measure.py)
-        self._measure = validate_measure(measure)
-        self._measure_tolerance = validate_measure_tolerance(measure_tolerance)
-        self._measure_residues = validate_measure_residues(measure_residues)
+        # Render-time options, kept out of the cache config (see core/render_options.py)
+        self._set_render_options(
+            measure=measure,
+            measure_tolerance=measure_tolerance,
+            measure_residues=measure_residues,
+            peak_labels=peak_labels,
+            image_format=image_format,
+            keep_zoom=keep_zoom,
+            top_peak_labels=top_peak_labels,
+            show_top_peak_labels=show_top_peak_labels,
+            zoom_identifier=zoom_identifier,
+            x_markers=x_markers,
+            x_marker_tolerance=x_marker_tolerance,
+        )
 
-        # Render-time option, kept out of the cache config (see core/image_format.py)
-        self._image_format = validate_image_format(image_format, allow_none=True)
-
-        # Render-time option, kept out of the cache config (see core/keep_zoom.py)
-        self._keep_zoom = validate_keep_zoom(keep_zoom)
-
-        # Render-time options, kept out of the cache config (see core/top_peak_labels.py)
-        self._top_peak_labels = validate_top_peak_labels(top_peak_labels)
-        self._show_top_peak_labels = validate_show_top_peak_labels(show_top_peak_labels)
         # Render-time option, kept out of the cache config
         self._fragment_matches_identifier = fragment_matches_identifier
-
-        # Render-time option, kept out of the cache config (see core/zoom.py)
-        self._zoom_identifier = validate_zoom_identifier(zoom_identifier)
 
         super().__init__(
             cache_id=cache_id,
@@ -312,6 +330,10 @@ class DeconvolvedSpectrum(BaseComponent):
         self._ladder = None
         self._envelope = None
         self._isolation_window = None
+        self._peak_groups = None
+        self._peak_group_legend = None
+        self._peak_group_identifier = None
+        self._peak_group_selected_color = None
 
     def _data_columns(self) -> list[str]:
         """Columns this view draws from (filter columns are added separately)."""
@@ -510,6 +532,94 @@ class DeconvolvedSpectrum(BaseComponent):
                 self._isolation_window["target"] = float(target_mz)
         return self
 
+    def set_peak_groups(
+        self,
+        groups: list[dict[str, Any]] | None,
+        legend: list[tuple[str, str]] | None = None,
+        identifier: str | None = None,
+        selected_color: str | None = None,
+    ) -> "DeconvolvedSpectrum":
+        """
+        Colour and label groups of raw peaks in the m/z views for the next render.
+
+        A group is typically the charge states of one mass. Each group is a dict:
+
+        - ``mzs``: m/z of its peaks; each is matched to the nearest drawn peak
+          within 10 ppm. Groups may share peaks: a shared peak takes the
+          colour of the first group, or of the selected one.
+        - ``label``: text above the tallest peak of the group in view, or
+          above its ``anchor_mz`` peak.
+        - ``color``: colour of its peaks and label.
+        - ``charges`` (optional): charge of each peak, written above the other
+          peaks and after the label.
+        - ``hover`` (optional): read-out of the group's peaks, else the label.
+        - ``image`` (optional): a picture above the label, as an image URL or
+          a ``data:`` URI (an SVG, for example).
+        - ``anchor_mz`` (optional): the peak that carries the label and the
+          picture while it is in view, instead of the tallest one.
+        - ``id`` (optional): what a click on the group writes to
+          ``identifier``; its position in the list when left out.
+
+        A label that would overlap another one is lifted above it, with a
+        dotted line down to its peak; one that no longer fits below the top of
+        the plot is left out until the user zooms in. With ``identifier``, a
+        click on a peak or a label of a group selects it (a click on a peak
+        several groups share steps through them, a click on the selected
+        group clears it); the selected group is drawn thicker and the others
+        are dimmed. The groups are drawn while the annotations
+        are shown, in ``'annotated'`` and in ``'ladder'`` drilled down.
+
+        Args:
+            groups: The groups. None or an empty list clears them.
+            legend: ``(label, color)`` pairs drawn as swatches above the plot,
+                saying what the colours mean.
+            identifier: Selection identifier a click on a group sets to its
+                ``id``. The group whose ``id`` it holds is shown selected.
+            selected_color: Colour of the selected group's peaks and label in
+                place of its own. With it, the other groups keep their colour
+                instead of being dimmed, so every group stays highlighted and
+                the selected one stands out by its colour.
+
+        Returns:
+            Self for method chaining.
+        """
+        cleaned: list[dict[str, Any]] = []
+        for group in groups or []:
+            mzs = [float(mz) for mz in group.get("mzs") or []]
+            if not mzs:
+                continue
+            entry: dict[str, Any] = {
+                "mzs": mzs,
+                "label": str(group.get("label", "")),
+                "color": str(group.get("color", "#E4572E")),
+            }
+            charges = group.get("charges")
+            if charges is not None:
+                if len(charges) != len(mzs):
+                    raise ValueError("a peak group needs one charge per m/z")
+                entry["charges"] = [None if z is None else int(z) for z in charges]
+            for key in ("hover", "image"):
+                if group.get(key):
+                    entry[key] = str(group[key])
+            if group.get("anchor_mz") is not None:
+                entry["anchorMz"] = float(group["anchor_mz"])
+            group_id = group.get("id", len(cleaned))
+            entry["id"] = (
+                group_id if isinstance(group_id, (int, str)) else str(group_id)
+            )
+            cleaned.append(entry)
+        self._peak_groups = cleaned or None
+        self._peak_group_legend = (
+            [{"label": str(label), "color": str(color)} for label, color in legend]
+            if legend and cleaned
+            else None
+        )
+        self._peak_group_identifier = identifier if cleaned else None
+        self._peak_group_selected_color = (
+            str(selected_color) if selected_color and cleaned else None
+        )
+        return self
+
     def set_fragment_matches_identifier(
         self, identifier: str | None
     ) -> "DeconvolvedSpectrum":
@@ -548,18 +658,18 @@ class DeconvolvedSpectrum(BaseComponent):
         # Only when set, so the args of other callers stay as they were
         if self._isolation_window:
             args["isolationWindow"] = self._isolation_window
+        if self._peak_groups:
+            args["peakGroups"] = self._peak_groups
+            if self._peak_group_legend:
+                args["peakGroupLegend"] = self._peak_group_legend
+            if self._peak_group_identifier:
+                args["peakGroupIdentifier"] = self._peak_group_identifier
+            if self._peak_group_selected_color:
+                args["peakGroupSelectedColor"] = self._peak_group_selected_color
         if self._fragment_matches_identifier:
             args["fragmentMatchesIdentifier"] = self._fragment_matches_identifier
             # The spectrum is told apart by its first filter column, which is
             # always among the data sent to Vue
             args["spectrumKeyColumn"] = next(iter(self._filters.values()), None)
-        args.update(
-            measure_args(self._measure, self._measure_tolerance, self._measure_residues)
-        )
-        args.update(image_format_args(self._image_format))
-        args.update(zoom_args(self._zoom_identifier))
-        args.update(keep_zoom_args(self._keep_zoom))
-        args.update(
-            top_peak_label_args(self._top_peak_labels, self._show_top_peak_labels)
-        )
+        args.update(self._render_option_args())
         return args
