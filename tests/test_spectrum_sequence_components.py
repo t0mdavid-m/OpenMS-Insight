@@ -516,6 +516,82 @@ class TestDeconvolvedSpectrum:
         spectrum.set_isolation_window(None)
         assert "isolationWindow" not in spectrum._get_component_args()
 
+    def test_peak_groups(
+        self, mock_streamlit, temp_cache_dir, sample_deconvolved_spectra
+    ):
+        spectrum = DeconvolvedSpectrum(
+            cache_id="groups",
+            data=sample_deconvolved_spectra,
+            filters={"scan": "scan_idx"},
+            view="annotated",
+            cache_path=str(temp_cache_dir),
+        )
+        assert "peakGroups" not in spectrum._get_component_args()
+
+        spectrum.set_peak_groups(
+            [
+                {
+                    "mzs": [1000, 1100.5],
+                    "charges": [11, 10],
+                    "label": "11.0 kDa",
+                    "color": "#123456",
+                    "image": "data:image/svg+xml;base64,AA==",
+                },
+                {"mzs": [], "label": "dropped"},
+                {"mzs": [900.0], "label": "x", "hover": "one peak"},
+            ],
+            legend=[("Identified", "#123456")],
+        )
+        args = spectrum._get_component_args()
+        assert args["peakGroups"] == [
+            {
+                "mzs": [1000.0, 1100.5],
+                "label": "11.0 kDa",
+                "color": "#123456",
+                "charges": [11, 10],
+                "image": "data:image/svg+xml;base64,AA==",
+                "id": 0,
+            },
+            {
+                "mzs": [900.0],
+                "label": "x",
+                "color": "#E4572E",
+                "hover": "one peak",
+                "id": 1,
+            },
+        ]
+        assert args["peakGroupLegend"] == [{"label": "Identified", "color": "#123456"}]
+        assert "peakGroupIdentifier" not in args
+
+        spectrum.set_peak_groups(
+            [
+                {"mzs": [1000.0, 1100.5], "anchor_mz": 1100.5, "id": "dimer"},
+                {"mzs": [1000.0], "id": ("not", "plain")},
+            ],
+            identifier="complex",
+        )
+        args = spectrum._get_component_args()
+        assert args["peakGroupIdentifier"] == "complex"
+        assert args["peakGroups"][0]["anchorMz"] == 1100.5
+        assert args["peakGroups"][0]["id"] == "dimer"
+        assert args["peakGroups"][1]["id"] == "('not', 'plain')"
+        assert "peakGroupSelectedColor" not in args
+
+        spectrum.set_peak_groups(
+            [{"mzs": [1000.0], "id": "dimer"}],
+            identifier="complex",
+            selected_color="#ff7501",
+        )
+        assert spectrum._get_component_args()["peakGroupSelectedColor"] == "#ff7501"
+
+        with pytest.raises(ValueError, match="one charge per m/z"):
+            spectrum.set_peak_groups([{"mzs": [1.0, 2.0], "charges": [1]}])
+        spectrum.set_peak_groups(None, legend=[("Identified", "#123456")])
+        args = spectrum._get_component_args()
+        assert "peakGroups" not in args and "peakGroupLegend" not in args
+        assert "peakGroupIdentifier" not in args
+        assert "peakGroupSelectedColor" not in args
+
     def test_deconvolved_view_needs_no_peaks(self, mock_streamlit, temp_cache_dir):
         data = pl.LazyFrame(
             {"scan_idx": [0], "masses": [[1.0]], "intensities": [[2.0]]}
@@ -1401,6 +1477,35 @@ class TestProteinStructureView:
         view.set_structure({"status": "ok", "format": "pdb", "data": "ATOM  2"})
         assert view._prepare_vue_data({"protein": 1})["_hash"] != data["_hash"]
 
+    def test_partners(
+        self, mock_streamlit, temp_cache_dir, sample_protein_sequence_data
+    ):
+        view = self._view(sample_protein_sequence_data, temp_cache_dir)
+        assert view._prepare_vue_data({"protein": 1})["partners"] == []
+        before = view._prepare_vue_data({"protein": 1})["_hash"]
+        key_before = view._get_render_key()
+
+        view.set_partners(
+            [
+                {"where": {"hit_index": 0}, "label": "Partner"},
+                {"where": {"hit_index": 99}, "label": "Missing"},
+                {"where": {"no_such_column": 1}, "label": "Unknown column"},
+            ]
+        )
+        data = view._prepare_vue_data({"protein": 1})
+        assert [p["label"] for p in data["partners"]] == ["Partner"]
+        partner = data["partners"][0]
+        expected = view._row_payload(view._partner_row({"hit_index": 0}))
+        assert partner["sequenceData"] == expected[0]
+        assert partner["spectrumData"] == expected[1]
+        assert data["_hash"] != before
+        assert view._get_render_key() != key_before
+
+        view.set_partners(None)
+        assert view._prepare_vue_data({"protein": 1})["partners"] == []
+        with pytest.raises(ValueError):
+            view.set_partners([{"label": "no where"}])
+
     def test_new_structure_is_not_served_stale(
         self, mock_streamlit, temp_cache_dir, sample_protein_sequence_data
     ):
@@ -1455,6 +1560,20 @@ class TestProteinStructureView:
         assert received == [
             {"op": "upload", "accession": "P60844", "name": "x.pdb", "data": "ATOM"}
         ]
+        # Switching to another of the structure's sources
+        pick = {
+            "type": "structure",
+            "op": "source",
+            "accession": "P60844",
+            "source": "pdb:1abc:A",
+            "nonce": "3",
+        }
+        assert view._handle_event(pick) is True
+        assert received[-1] == {
+            "op": "source",
+            "accession": "P60844",
+            "source": "pdb:1abc:A",
+        }
 
     def test_structure_is_validated(
         self, mock_streamlit, temp_cache_dir, sample_protein_sequence_data
@@ -1465,6 +1584,22 @@ class TestProteinStructureView:
         with pytest.raises(ValueError, match="format"):
             view.set_structure({"status": "ok", "format": "mol2", "data": ""})
         view.set_structure({"status": "missing", "message": "No structure"})
+        view.set_structure({"status": "loading", "message": "Downloading PDB 1ABC"})
+        view.set_structure({"status": "loading", "progress": 0.4})
+        with pytest.raises(ValueError, match="progress"):
+            view.set_structure({"status": "loading", "progress": 1.5})
+        with pytest.raises(ValueError, match="source"):
+            view.set_structure({"status": "missing", "sources": [{"id": "alphafold"}]})
+        view.set_structure(
+            {
+                "status": "missing",
+                "source_id": "alphafold",
+                "sources": [
+                    {"id": "alphafold", "label": "AlphaFold DB model"},
+                    {"id": "pdb:1abc:A", "label": "PDB 1ABC", "subtitle": "X-ray"},
+                ],
+            }
+        )
 
     def test_options_survive_the_cache(
         self, mock_streamlit, temp_cache_dir, sample_protein_sequence_data
@@ -1574,7 +1709,7 @@ class TestFragmentSettings:
 
         source = (
             Path(__file__).parents[1]
-            / "js-component/src/components/protein/fragment-ions.ts"
+            / "js/packages/views/src/components/protein/fragment-ions.ts"
         ).read_text(encoding="utf-8")
         for method, ions in FRAGMENTATION_METHODS.items():
             label = method.replace("/", " / ")

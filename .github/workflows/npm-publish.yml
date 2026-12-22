@@ -1,0 +1,90 @@
+name: Publish to npm
+
+# Publishes one of the JavaScript packages under js/packages to npm.
+#
+# Push a tag named after the package and its version, for example
+#   git tag contracts-v0.1.0 && git push origin contracts-v0.1.0
+#   git tag views-v0.1.0 && git push origin views-v0.1.0
+# or run the workflow by hand from the Actions tab.
+#
+# Authentication: npm trusted publishing (OIDC, no stored token) once the
+# package is configured on npmjs.com with this workflow (npm-publish.yml) as
+# its trusted publisher. Until then, for the first publish of a package, the
+# NPM_TOKEN repository secret (a granular token with publish rights on the
+# @openms-insight scope) is used instead.
+
+on:
+  push:
+    tags:
+      - "contracts-v*"
+      - "views-v*"
+  workflow_dispatch:
+    inputs:
+      package:
+        description: "Package to publish"
+        required: true
+        type: choice
+        options:
+          - contracts
+          - views
+      dry_run:
+        description: "Only show what would be published"
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  id-token: write # npm trusted publishing and provenance
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Which package
+        id: pkg
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            name="${GITHUB_REF_NAME%%-v*}"
+            version="${GITHUB_REF_NAME#*-v}"
+            actual="$(node -p "require('./js/packages/${name}/package.json').version")"
+            if [ "${version}" != "${actual}" ]; then
+              echo "::error::Tag ${GITHUB_REF_NAME} does not match js/packages/${name}/package.json version ${actual}"
+              exit 1
+            fi
+            echo "dry_run=false" >> "$GITHUB_OUTPUT"
+          else
+            name="${{ inputs.package }}"
+            echo "dry_run=${{ inputs.dry_run }}" >> "$GITHUB_OUTPUT"
+          fi
+          echo "name=${name}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          # Trusted publishing needs Node 22.14+ and npm 11.5.1+
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+          cache: "npm"
+          cache-dependency-path: js/package-lock.json
+
+      - name: Update npm
+        run: npm install -g npm@11
+
+      - name: Install dependencies
+        working-directory: js
+        run: npm ci
+
+      # prepublishOnly in the package type-checks, tests and builds it.
+      - name: Publish @openms-insight/${{ steps.pkg.outputs.name }}
+        working-directory: js/packages/${{ steps.pkg.outputs.name }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ "${{ steps.pkg.outputs.dry_run }}" = "true" ]; then
+            npm publish --provenance --dry-run
+          else
+            npm publish --provenance
+          fi

@@ -24,18 +24,18 @@ jobs:
         with:
           node-version: "20"
           cache: "npm"
-          cache-dependency-path: js-component/package-lock.json
+          cache-dependency-path: js/package-lock.json
 
       - name: Build Vue component
         run: |
-          cd js-component
+          cd js
           npm ci
-          npm run build
+          npm run build --workspace @openms-insight/views
 
       - name: Copy dist to package
         run: |
           mkdir -p openms_insight/js-component
-          cp -r js-component/dist openms_insight/js-component/
+          cp -r js/packages/views/dist openms_insight/js-component/
 
       - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@v5
@@ -59,6 +59,48 @@ jobs:
           fail_ci_if_error: false
         env:
           CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+
+  without-streamlit:
+    # pip install openms-insight[server] leaves Streamlit out: the engine and the
+    # WebSocket host must import and run, and Streamlit-only code must say which
+    # extra to install.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: js/package-lock.json
+
+      - name: Build Vue component
+        run: |
+          cd js
+          npm ci
+          npm run build --workspace @openms-insight/views
+
+      - name: Copy dist to package
+        run: |
+          mkdir -p openms_insight/js-component
+          cp -r js/packages/views/dist openms_insight/js-component/
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install without the streamlit extra
+        run: |
+          python -m pip install --upgrade pip
+          pip install ".[server]" pytest httpx
+          if pip show streamlit; then echo "streamlit was installed" && exit 1; fi
+
+      - name: Run the tests that need no Streamlit
+        run: |
+          cd tests
+          pytest test_import_without_streamlit.py test_server_host.py -v -o addopts="" --rootdir=.
 
   lint:
     runs-on: ubuntu-latest
@@ -91,14 +133,53 @@ jobs:
         with:
           node-version: "20"
           cache: "npm"
-          cache-dependency-path: js-component/package-lock.json
+          cache-dependency-path: js/package-lock.json
 
       - name: Install dependencies
         run: |
-          cd js-component
+          cd js
           npm ci
 
       - name: Run TypeScript type check
         run: |
-          cd js-component
+          cd js/packages/views
           npm run type-check
+
+      - name: Build the views library (<openms-insight-view>)
+        run: |
+          cd js/packages/views
+          npm run build-lib
+          test -f lib/openms-insight-views.js
+          test -f lib/openms-insight-views.css
+          test -f lib/THIRD-PARTY-LICENSES.txt
+
+      - name: Check what npm would publish
+        run: |
+          cd js
+          npm pack --dry-run --workspace @openms-insight/views
+
+  contracts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: js/package-lock.json
+
+      - name: Install dependencies
+        run: |
+          cd js
+          npm ci
+
+      - name: Type check, test and build the view protocol
+        run: |
+          cd js/packages/contracts
+          npm run typecheck
+          npm test
+          npm run build
+          cd ../..
+          npm pack --dry-run --workspace @openms-insight/contracts

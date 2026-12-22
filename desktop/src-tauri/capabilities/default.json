@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The loading page needs no commands; the views talk to the server, not to Tauri.",
+  "windows": ["main"],
+  "permissions": []
+}
