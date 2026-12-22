@@ -26,7 +26,7 @@ Interactive visualization components for mass spectrometry data in Streamlit, ba
 - **3D plot component** drawing points as stems (e.g. isotope peaks across charge states) or as traces (e.g. the mass traces of a feature)
 - **Protein sequence view component** with matched fragment ions, tag coverage, truncations, modifications and internal fragments, linked to a fragment table
 - **Protein structure view component** (3Dmol.js) colouring a PDB or mmCIF structure by the fragment evidence of a sequence entry, with in-view upload and removal of structure files
-- **Batched reruns** (`defer_reruns()`) so a click across many linked components costs one script rerun
+- **One script run per click**: a click is applied before any view draws, and each linked view gets its new data in that same run, so it costs no rerun. `defer_reruns()` batches the reruns still needed when a component changes the state after views above it drew (e.g. a table below them selecting its first row) into one
 - **Differential expression analysis** (`openms_insight.analysis`) - filtering, imputation, normalization, statistical testing and GO enrichment over Polars LazyFrames
 
 ## Installation
@@ -1331,6 +1331,14 @@ page or framework (React, Angular, plain HTML). Build the library with
 Views with the same `server` and `session` share their selections. Vue is
 bundled. `server.run(lib_dir="js-component/lib")` also serves the library and a
 page at `/elements` that shows every view this way.
+
+The same app runs as a desktop app, in a native window that starts the server
+itself: [`desktop/`](desktop/README.md) holds a Tauri shell and a script that
+packs an app into an installer for Linux, macOS or Windows.
+
+```bash
+python -m openms_insight.hosts.desktop examples/server_app.py:app  # the server the window shows
+```
 
 ## Differential Expression Analysis
 
