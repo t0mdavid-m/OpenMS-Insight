@@ -8,8 +8,8 @@ from typing import TYPE_CHECKING, Any, Optional
 import polars as pl
 
 from ..core.cache import atomic_write, cache_lock
-from ..core.image_format import image_format_args, validate_image_format
 from ..core.registry import register_component
+from ..core.render_options import RenderOptions
 from ..core.storage import scan_parquet
 from ..preprocessing.filtering import optimize_for_transfer
 
@@ -318,7 +318,7 @@ DEFAULT_ANNOTATION_CONFIG = {
 
 # Mass shifts matched alongside each ion when neutral losses or proton
 # loss/addition are enabled. Kept in step with extraFragmentTypeObject in
-# js-component/src/components/sequence/modification.ts.
+# js/packages/views/src/components/sequence/modification.ts.
 NEUTRAL_LOSSES = [("-H2O", -18.0105646863), ("-NH3", -17.0265491015)]
 PROTON_SHIFTS = [("-H", -1.0078250319), ("+H", 1.0078250319)]
 
@@ -486,7 +486,7 @@ class SequenceViewResult:
 
 
 @register_component("sequence_view")
-class SequenceView:
+class SequenceView(RenderOptions):
     """
     Interactive sequence view component for peptide/protein visualization.
 
@@ -513,6 +513,7 @@ class SequenceView:
     """
 
     _component_type: str = "sequence_view"
+    _render_features = ("image_format",)
 
     def __init__(
         self,
@@ -575,12 +576,14 @@ class SequenceView:
         self._cache_id = cache_id
         self._cache_path = Path(cache_path)
         self._cache_dir = self._cache_path / cache_id
-        # Render-time options, kept out of the cache config (see core/image_format.py)
+        # Render-time options, kept out of the cache config (see core/render_options.py)
         self._svg_filename = svg_filename
-        self._image_format = validate_image_format(image_format, allow_none=True)
+        self._set_render_options(image_format=image_format)
 
         # The view's explanation (the info icon), never part of the cache
         self._help: str | None = kwargs.pop("help", None) or None
+        # A shared render option (measure, keep_zoom, ...) this view lacks
+        self._warn_unsupported_render_options(kwargs, stacklevel=3)
 
         # Determine if data is provided (creation mode vs reconstruction mode)
         has_sequence_data = sequence_data is not None or sequence_data_path is not None
@@ -1054,7 +1057,7 @@ class SequenceView:
             args["svgFilename"] = self._svg_filename
 
         args.update(self._config)
-        args.update(image_format_args(self._image_format))
+        args.update(self._render_option_args())
         return args
 
     def export_fragment_ions(self, include_unmatched: bool = False) -> pl.DataFrame:
