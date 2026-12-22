@@ -9,6 +9,7 @@ Interactive visualization components for mass spectrometry data in Streamlit, ba
 ## Features
 
 - **Cross-component selection linking** via shared identifiers
+- **Full screen with a linked panel** on every component: from full screen, show the view at full height beside the page's other views, open linked views over it as windows, or every linked view side by side and arrange them (see [CONTRIBUTING.md](CONTRIBUTING.md#full-screen-and-the-panel-view))
 - **Memory-efficient preprocessing** via subprocess isolation
 - **Automatic disk caching** with config-based invalidation
 - **Cache reconstruction** - components can be restored from cache without re-specifying configuration
@@ -25,14 +26,24 @@ Interactive visualization components for mass spectrometry data in Streamlit, ba
 - **3D plot component** drawing points as stems (e.g. isotope peaks across charge states) or as traces (e.g. the mass traces of a feature)
 - **Protein sequence view component** with matched fragment ions, tag coverage, truncations, modifications and internal fragments, linked to a fragment table
 - **Protein structure view component** (3Dmol.js) colouring a PDB or mmCIF structure by the fragment evidence of a sequence entry, with in-view upload and removal of structure files
-- **Batched reruns** (`defer_reruns()`) so a click across many linked components costs one script rerun
+- **One script run per click**: a click is applied before any view draws, and each linked view gets its new data in that same run, so it costs no rerun. `defer_reruns()` batches the reruns still needed when a component changes the state after views above it drew (e.g. a table below them selecting its first row) into one
 - **Differential expression analysis** (`openms_insight.analysis`) - filtering, imputation, normalization, statistical testing and GO enrichment over Polars LazyFrames
 
 ## Installation
 
+For a Streamlit app:
+
 ```bash
-pip install openms-insight
+pip install "openms-insight[streamlit]"
 ```
+
+Streamlit is an optional dependency since 0.8.0. A plain
+`pip install openms-insight` installs the engine (components, caches, selection
+state) without it, for the [WebSocket server](#without-streamlit) or other hosts.
+Apps that installed `openms-insight` and relied on it to bring in Streamlit need
+the `streamlit` extra, or `streamlit` in their own requirements. Drawing a
+component without Streamlit installed raises an `ImportError` that names the
+extra.
 
 GO enrichment ([`openms_insight.analysis.enrichment`](#go-enrichment)) needs two
 additional packages:
@@ -42,7 +53,8 @@ pip install "openms-insight[analysis]"
 ```
 
 Everything else - every component, and the rest of `openms_insight.analysis` -
-works with the base install.
+works with the base install plus the extra of the host that draws it
+(`streamlit` or `server`).
 
 ## Quick Start
 
@@ -260,6 +272,17 @@ table.export_data()  # whole table, initial sort
 table.export_data(state)  # as rendered for this selection state
 ```
 
+**The picked row.** `selected_rows(state)` returns the cached rows the table's
+selection points at, with every column, read from the cache with a lazy scan. An
+app that draws something from the picked row of a large table (the spectrum of a
+PSM) looks it up there instead of keeping the whole table in memory:
+
+```python
+psms = Table(cache_id="psms", cache_path=cache_path)  # loaded from its cache
+# Empty when nothing is picked
+row = psms.selected_rows(state_manager.get_state_for_vue())
+```
+
 **Excel export.** With `xlsxwriter` installed (`pip install openms-insight[excel]`),
 the download button of a paginated table opens a menu with CSV and **Excel (.xlsx)**.
 The workbook holds the same rows, with the column titles as its header and list
@@ -354,10 +377,13 @@ mirror(state_manager=state_manager, height=600)
 - `svg_filename`: File name (without extension) of the image download (default: `title`, then `mirror_plot`); the format is set as in [Image downloads](#image-downloads-image_format)
 - `measure`, `measure_tolerance`, `measure_residues`: The measure tool, on by default (see [Measuring](#measuring-measure))
 - `peak_labels`: Your own labels on peaks, on by default (see [Peak labels](#peak-labels-peak_labels))
+- `x_markers`, `x_marker_tolerance`: Labelled x positions, as on LinePlot, with a guide across both halves. With `x_marker_tolerance` a marker takes the most intense peak of the top spectrum within it, and its label sits above that peak. Render-time only
+- `top_peak_labels`, `show_top_peak_labels`: The **Label top peaks** button, as on LinePlot, on each side: the m/z of the most intense peaks in view, 10 per side by default (0 removes the button), the lower side's below its sticks. Peaks with an annotation or one of your labels keep only that. Render-time only
 
 **Behavior:**
 - The y-axis auto-rescales to the maximum visible peak when zooming, and overlapping annotation labels are re-evaluated at the new pixel/data ratio so previously hidden labels reappear when there is room (matches LinePlot's zoom behavior)
 - The mouse wheel zooms x around the mouse (y follows), Shift + wheel or a sideways wheel pans x, and so does dragging with the middle button, as on LinePlot; a double-click shows the full view
+- With `interactivity`, Left and Right step the selected peak to the previous or next peak of its spectrum along x, and with Shift to the previous or next labelled one (an annotation or one of your labels), as on LinePlot; the x range pans to keep it in view and its read-out stays until the mouse moves
 - Tick labels show absolute intensity on both sides — the bottom half is flipped only for layout, not for the displayed values
 - Hovering shows the peak nearest the mouse along x, as on LinePlot: above the axis a peak of the upper spectrum, below it one of the lower, with a dot on the peak top and a box with its x, its intensity (as a positive value) and its annotation. A click selects the peak the box shows, anywhere along its stick; the row's interactivity column value goes to the shared selection
 - In measure mode the two peaks of a measurement must be in the same half; a click in the other half starts a new measurement there
@@ -549,11 +575,15 @@ ClusteredHeatmap(
 - `colorbar_editor`: The colorbar below the plot opens an editor on click (one, two or three colors, presets, reverse, reset); default True, False keeps `colorscale`
 - Layout: the heatmap fills the component's width. Row labels sit right of the heatmap; when the rows are too close to label them all, every n-th one is labelled (the heading of the label column says which) and long labels are cut. Hovering a cell shows its full row label, sample, group and value
 - `group_colors`: Map group value -> color for the annotation bar. Groups without an explicit color get one from a default palette
+- `interactivity`: Click selection of a row (`id_col`) or a column (`sample_id_field`), see below
 
-**No `filters` or `interactivity`.** Unlike the other components, `ClusteredHeatmap`
-does not participate in cross-component linking: the clustered layout depends on the
-full matrix, so there is nothing sensible to filter. Both arguments are accepted (they are
-part of the shared signature) but have no effect on what is rendered.
+**Click selection, no `filters`.** `interactivity` maps an identifier to `id_col` or
+to `sample_id_field`: a click on a cell sets it to the cell's row label or column
+(sample) label, e.g. `interactivity={"protein": "ProteinName", "sample": "sample_id"}`,
+and the selected row and column are outlined, whichever component selected them. So a
+`Table` or `LinePlot` filtered by `protein` follows clicks in the heatmap. `filters` have
+no effect: the clustered layout depends on the full matrix, so there is nothing
+sensible to filter.
 
 **The matrix must be complete when clustering.** Hierarchical clustering cannot
 compute distances across missing values, so the component raises a `ValueError`
@@ -635,6 +665,7 @@ PCAPlot(
 - `show_ellipses`: Draw a 95% confidence ellipse per group. Only drawn for groups with at least 3 samples
 - `group_colors`: Map group value -> color. Each group is its own trace, so the legend is clickable
 - `pc_x`, `pc_y`: Which components to plot (passed at render time, not cached)
+- `multi_select`: Select several samples with a box or lasso drag (see [Selecting several entries](#selecting-several-entries-multi_select)), e.g. `multi_select={"samples": "sample_id"}`. Render-time only
 
 `filters` and `interactivity` map to columns of the *computed* score table -
 `sample_id`, `group`, and `PC1`..`PCn` - not to columns of the input matrix.
@@ -733,7 +764,13 @@ In every view, hovering shows the mass or peak nearest the mouse along x, as on 
 
 **Fragment ions of a sequence view.** With `fragment_matches_identifier=` (or `set_fragment_matches_identifier()` per render) set to the identifier a `ProteinSequenceView` publishes its matched fragments to, the spectrum colours the masses and raw peaks those ions explain by kind (N-terminal, C-terminal, internal) and labels them. Raw peaks are the signal peaks of a matched mass and, for annotated fragments with a charge, the isotope envelope at that charge. The marks follow the sequence view: changing the ion types, the sequence or its modifications updates them. They apply only to the spectrum the matches were made on, compared through the spectrum's first filter column. The **Fragments** button in the toolbar's Show group hides or shows them.
 
+**Top peaks.** `top_peak_labels` (default 10, 0 removes the button) and `show_top_peak_labels` give the **Label top peaks** button of LinePlot: the mass (or m/z) of the most intense peaks in view, placed again on every zoom. Masses that carry an annotation or a fragment-ion label keep only that. Render-time only.
+
+**Your labels and x markers.** `peak_labels` (default `True`) gives the **Label peaks** button of LinePlot: a click on a mass (or raw peak) opens a text box for your own label (see [Peak labels](#peak-labels-peak_labels)). `x_markers` and `x_marker_tolerance` mark x positions (masses, or m/z in the raw-peak views) as on LinePlot, with a **Markers** button that hides them. Render-time only.
+
 **Mouse.** The wheel zooms x around the mouse while y follows the peaks in view, Shift + wheel or a sideways wheel pans x, and so does dragging with the middle button, as on LinePlot. A double-click shows the full view.
+
+**Keys.** In the deconvolved view, once a mass is selected (a click on a mass also gives the plot the keyboard focus), Left and Right select the previous or next mass, and with Shift the previous or next one a fragment ion of the sequence view explains. The selection updates like a click. A view zoomed by hand pans to keep the mass in view, otherwise the view follows the selected mass as it does on a click. The mass's read-out stays until the mouse moves.
 
 ### SeriesPlot
 
@@ -871,10 +908,53 @@ All components accept these common arguments:
 | `cache_path` | `str` | `"."` | Base directory for cache storage |
 | `regenerate_cache` | `bool` | `False` | Force cache regeneration |
 | `height` | `int` | `400` | Component height in pixels (render-time parameter) |
+| `help` | `str` | `None` | Tooltip of an info icon on the view (render-time; `set_help()` or `__call__(help=...)` change it) |
+| `image_format` | `str` | `None` | Format of the image download, on every component that has one (see [Image downloads](#image-downloads-image_format)) |
+| `svg_filename` | `str` | title | File name (without extension) of the image download, on every component that has one |
+
+### Which component offers what
+
+The view options below work the same way on every component that offers them:
+one argument name, one check, the same Vue arguments, and none of them is part of
+the cache configuration (changing one never rebuilds a cache). They are listed in
+one table in `openms_insight/core/render_options.py`; a component names the ones
+its view implements in `_render_features`. Passing one to a component that does
+not offer it draws a warning naming the components that do (it used to be stored
+silently and had no effect).
+
+| | Measure | Residue matching | Zoom in state | Pin zoom | Peak labels | Top peak labels | X markers | m/z window | USI | Stepper | Multi-select | Click selection |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `LinePlot` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | | ✓ |
+| `MirrorPlot` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | | ✓ |
+| `DeconvolvedSpectrum` | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | | | ✓ | | ✓ |
+| `SeriesPlot` | ✓ | | ✓ | | | | | | | ✓ | | ✓ |
+| `Heatmap` / `PeakMap` | ✓ | | ✓¹ | | | | | | | ✓ | ✓ | ✓ |
+| `VolcanoPlot` | ✓ | | ✓ | | | | | | | ✓ | ✓ | ✓ |
+| `PCAPlot` | ✓ | | ✓ | | | | | | | ✓ | ✓ | ✓ |
+| `ClusteredHeatmap` | | | | | | | | | | | ✓ | ✓ (row or column) |
+| `Plot3D` | | | | | | | | | | ✓ | | ✓ |
+| `Table` | | | | | | | | | | | ✓ | ✓ |
+| `SequenceView`, `ProteinSequenceView`, `ProteinStructureView` | | | | | | | | | | | | ✓ |
+
+Arguments: Measure `measure`; Residue matching `measure_tolerance`, `measure_residues`;
+Zoom in state `zoom_identifier`; Pin zoom `keep_zoom`; Peak labels `peak_labels`; Top
+peak labels `top_peak_labels`, `show_top_peak_labels`; X markers `x_markers`,
+`x_marker_tolerance`; m/z window `window_identifier`, `window_tolerance`; USI `usi`;
+Stepper `stepper`; Multi-select `multi_select`; Click selection `interactivity`. Every
+component except `Table` has an image download (`image_format`, `svg_filename`).
+
+¹ `Heatmap` always keeps its zoom in the state (default identifier `heatmap_zoom`),
+because the zoom picks the resolution of its data; the identifier is part of its cache.
+
+What is left out, and why: the stick-spectrum tools (pin zoom, peak labels, top peak
+labels, x markers, m/z window, USI) need peaks along an x axis; `ClusteredHeatmap`
+(categorical axes, no distance between samples) and `Plot3D` (a click in 3D picks no
+comparable points) have no measure tool; `ClusteredHeatmap` has no zoom state, since
+its scroll zoom is off (see its section).
 
 ### Selecting several entries (`multi_select`)
 
-`Table`, `VolcanoPlot`, `Heatmap` and `ClusteredHeatmap` take
+`Table`, `VolcanoPlot`, `Heatmap`, `PCAPlot` and `ClusteredHeatmap` take
 `multi_select={identifier: column}`. The user then picks several rows or points at
 once, and the identifier holds the sorted distinct values of `column` over them
 (None when nothing is picked). Components with the same identifier show and change
@@ -889,6 +969,7 @@ picked proteins, and the same works for masses, scans or any other column.
 | `Table` | A check mark button in the toolbar shows a check box per row (hidden until then); Shift-click ticks a range; the header box ticks every row passing the filters (on a paginated table, in Python over all pages). Selected rows are marked by a bar on the left whether or not the boxes are shown |
 | `VolcanoPlot` | Box or lasso select in the plot toolbar (Shift adds). With `selection_presets=True`, buttons above the plot select **All changed**, **Up** or **Down** at the plot's cut-offs; `preset_labels={"up": ..., "down": ..., "changed": ..., "clear": ...}` renames them |
 | `Heatmap` | Box or lasso select in the plot toolbar (Shift adds); the region is resolved in Python on the full data, not the downsampled level shown; every point of the picked entries is marked |
+| `PCAPlot` | Box or lasso select in the plot toolbar (Shift adds); any column of the score table (`sample_id`, `group`, `PC1`..); selected samples are ringed. Render-time only |
 | `ClusteredHeatmap` | Box or lasso select over rows (the column must be `id_col`); selected rows are outlined |
 
 Each plot's toolbar gets a **Clear selection** button, with the number of selected points on it.
@@ -948,7 +1029,7 @@ These choices last while the component is on the page; they are not kept in the
 state.
 
 **In a component of your own.** The pieces are not tied to these components. In
-`js-component/src`:
+`js/packages/views/src`:
 
 - `utils/plotTools.ts`: a `PlotTool` with `menu` (sections of kind `choice`,
   `toggles` or `range`) opens that menu instead of running.
@@ -997,7 +1078,7 @@ have no measure tool.
 
 ### Peak labels (`peak_labels`)
 
-`LinePlot` and `MirrorPlot` have a **Label peaks** button (a tag) in their plot
+`LinePlot`, `MirrorPlot` and `DeconvolvedSpectrum` have a **Label peaks** button (a tag) in their plot
 toolbar, next to the ruler. It is on by default; `peak_labels=False` removes it.
 In label mode a click on a peak opens a small text box at the peak: type a label,
 Enter keeps it and Esc closes the box. Clicking one of your labels opens it again
@@ -1105,8 +1186,8 @@ LinePlot(
 The toolbar button's tooltip reads "Download as SVG" (or PNG, JPEG, WebP). SVG keeps the
 size the plots always had; PNG, JPEG and WebP are drawn at twice the size the
 view has on screen. A browser that cannot write WebP from a page (Safari) saves
-PNG instead. The file name comes from `svg_filename` where a component has it
-(otherwise its title); the extension follows the format.
+PNG instead. The file name comes from `svg_filename`, which every component with
+a download takes (otherwise its title; `ProteinStructureView`: the accession shown); the extension follows the format.
 
 Inside a Streamlit session `set_image_format()` is kept per session, so users
 of one app can pick different formats; outside a session it is process wide.
@@ -1211,6 +1292,55 @@ used as before. The theme's fonts (`font`, `codeFont`, `headingFont`) are
 loaded inside the components when the app declares them with
 `[[theme.fontFaces]]`. The primary colour is used for the selected table row,
 check boxes and the buttons in the table dialogs.
+
+## Without Streamlit
+
+The same components run on a plain web page served over WebSockets
+(`openms_insight.hosts.server`, an early step of
+[ADR 0002](docs/adr/0002-host-independent-views.md)):
+
+```bash
+pip install "openms-insight[server]"
+```
+
+```python
+from openms_insight.hosts.server import InsightServer
+
+server = InsightServer(title="Spectra")
+server.add("spectra", spectra_table, height=300)  # any component
+server.add("spectrum", spectrum_plot)  # linked by its filters
+server.run(port=8000)  # http://127.0.0.1:8000
+```
+
+Each browser tab gets its own selection state, and a click in one view redraws
+the linked views directly, without rerunning a script. A complete example is
+[`examples/server_app.py`](examples/server_app.py). The engine, the components
+and their caches import and run without Streamlit installed, and the `server`
+extra does not install it.
+
+The views also come as a custom element, `<openms-insight-view>`, for any web
+page or framework (React, Angular, plain HTML). Build the library with
+`npm run build-lib` in `js/packages/views` (output in `js/packages/views/lib/`),
+or install it from npm as `@openms-insight/views`, then:
+
+```html
+<link rel="stylesheet" href="lib/openms-insight-views.css">
+<script type="module" src="lib/openms-insight-views.js"></script>
+<openms-insight-view server="ws://127.0.0.1:8000/ws" session="s1" view="spectra">
+</openms-insight-view>
+```
+
+Views with the same `server` and `session` share their selections. Vue is
+bundled. `server.run(lib_dir="js/packages/views/lib")` also serves the library and a
+page at `/elements` that shows every view this way.
+
+The same app runs as a desktop app, in a native window that starts the server
+itself: [`desktop/`](desktop/README.md) holds a Tauri shell and a script that
+packs an app into an installer for Linux, macOS or Windows.
+
+```bash
+python -m openms_insight.hosts.desktop examples/server_app.py:app  # the server the window shows
+```
 
 ## Differential Expression Analysis
 
@@ -1392,8 +1522,12 @@ For a comprehensive guide to the internal architecture, conventions, and pitfall
 
 ### Building the Vue Component
 
+The JavaScript packages live in one npm workspace under `js/`:
+`js/packages/contracts` (the view protocol) and `js/packages/views` (the Vue
+views: the Streamlit bundle in `dist/`, the custom element library in `lib/`).
+
 ```bash
-cd js-component
+cd js
 npm install
 npm run build
 ```
@@ -1402,7 +1536,7 @@ npm run build
 
 ```bash
 # Terminal 1: Vue dev server
-cd js-component
+cd js/packages/views
 npm run dev
 
 # Terminal 2: Streamlit with dev mode
@@ -1424,9 +1558,10 @@ SVC_DEBUG_HASH=true streamlit run app.py
 pip install -e ".[dev]"
 pytest tests/ -v
 
-# TypeScript type checking
-cd js-component
-npm run type-check
+# TypeScript type checking and the protocol's tests
+cd js
+npm run typecheck
+npm test
 ```
 
 ### Linting and Formatting
@@ -1437,7 +1572,7 @@ ruff check .
 ruff format .
 
 # JavaScript/TypeScript
-cd js-component
+cd js/packages/views
 npm run lint
 npm run format
 ```

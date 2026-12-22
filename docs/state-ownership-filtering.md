@@ -163,6 +163,6 @@ If multi-component race conditions become a problem in future deployments:
 
 ## Related Files
 
-- `js-component/src/App.vue` - Vue state sending logic
+- `js/packages/views/src/App.vue` - Vue state sending logic
 - `openms_insight/rendering/bridge.py` - Python state receiving logic
 - `openms_insight/core/state.py` - StateManager with counter-based resolution

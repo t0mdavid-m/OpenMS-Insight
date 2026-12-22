@@ -5,14 +5,8 @@ from typing import Any
 import polars as pl
 
 from ..core.base import BaseComponent
-from ..core.image_format import image_format_args, validate_image_format
-from ..core.measure import (
-    measure_args,
-    validate_measure,
-)
 from ..core.multi_select import normalize_multi_select
 from ..core.registry import register_component
-from ..core.zoom import validate_zoom_identifier, zoom_args
 from ..preprocessing.scatter import build_scatter_columns
 
 
@@ -57,6 +51,7 @@ class VolcanoPlot(BaseComponent):
     _supports_stepper = True
 
     _component_type: str = "volcanoplot"
+    _render_features = ("measure", "image_format", "zoom_identifier")
 
     def __init__(
         self,
@@ -84,6 +79,7 @@ class VolcanoPlot(BaseComponent):
         preset_labels: dict[str, str] | None = None,
         measure: bool = True,
         image_format: str | None = None,
+        svg_filename: str | None = None,
         zoom_identifier: str | None = None,
         **kwargs,
     ):
@@ -142,6 +138,9 @@ class VolcanoPlot(BaseComponent):
                 or 'webp'. None (default) follows
                 ``openms_insight.set_image_format()`` (default 'svg') when the
                 component is drawn. Render-time only: not part of the cache.
+            svg_filename: File name (without extension) of the image
+                download (default: the title). Render-time only: not part of
+                the cache.
             zoom_identifier: State identifier the plot keeps its zoom under,
                 ``{"x": [lo, hi], "y": [lo, hi]}`` (default None: the zoom stays
                 in the browser). The plot reports its ranges there after a zoom
@@ -172,14 +171,14 @@ class VolcanoPlot(BaseComponent):
         # Computed -log10(pvalue) column name
         self._neglog10p_column = "_neglog10_pvalue"
 
-        # Render-time options, kept out of the cache config (see core/measure.py)
-        self._measure = validate_measure(measure)
-
-        # Render-time option, kept out of the cache config (see core/image_format.py)
-        self._image_format = validate_image_format(image_format, allow_none=True)
-
-        # Render-time option, kept out of the cache config (see core/zoom.py)
-        self._zoom_identifier = validate_zoom_identifier(zoom_identifier)
+        # Render-time options, kept out of the cache config (see core/render_options.py)
+        # Render-time: the name of the image download (see core/image_format.py)
+        self._svg_filename = svg_filename
+        self._set_render_options(
+            measure=measure,
+            image_format=image_format,
+            zoom_identifier=zoom_identifier,
+        )
 
         super().__init__(
             cache_id=cache_id,
@@ -332,14 +331,14 @@ class VolcanoPlot(BaseComponent):
         Uses shared prepare_scatter_data for filtering and conversion.
         """
         if self._preprocessed_data is None or not self._preprocessed_data:
-            self._load_preprocessed_data()
+            self._load_from_cache()
 
         data = self._preprocessed_data["volcanoData"]
-        # Handle both LazyFrame (from cache) and DataFrame
-        if isinstance(data, pl.LazyFrame):
-            df_polars = data.collect()
-        else:
-            df_polars = data
+        # Stay lazy (the cache is a parquet scan): filters and the column
+        # projection are pushed into the scan, so only matching rows and the
+        # columns the plot needs are read.
+        lazy = data if isinstance(data, pl.LazyFrame) else data.lazy()
+        schema_names = lazy.collect_schema().names()
 
         # Build columns to select (remove duplicates)
         extra_cols = self._extra_columns() + [self._pvalue_column]
@@ -362,7 +361,7 @@ class VolcanoPlot(BaseComponent):
             )
 
             df_pandas, data_hash = filter_and_collect_cached(
-                df_polars.lazy(),
+                lazy,
                 self._filters,
                 state,
                 columns=columns,
@@ -378,12 +377,13 @@ class VolcanoPlot(BaseComponent):
             return {"volcanoData": df_pandas, "_hash": data_hash}
         else:
             # No filters - select columns and convert to pandas
-            available_cols = [c for c in columns if c in df_polars.columns]
-            df_filtered = df_polars.select(available_cols)
+            available_cols = [c for c in columns if c in schema_names]
+            selected = lazy.select(available_cols)
 
             # Sort by significance
-            if self._neglog10p_column in df_filtered.columns:
-                df_filtered = df_filtered.sort(self._neglog10p_column, descending=False)
+            if self._neglog10p_column in available_cols:
+                selected = selected.sort(self._neglog10p_column, descending=False)
+            df_filtered = selected.collect()
 
             from ..preprocessing.filtering import compute_dataframe_hash
 
@@ -417,9 +417,9 @@ class VolcanoPlot(BaseComponent):
             **({"selectionPresets": True} if self._selection_presets else {}),
             **({"presetLabels": self._preset_labels} if self._preset_labels else {}),
         }
-        args.update(measure_args(self._measure))
-        args.update(image_format_args(self._image_format))
-        args.update(zoom_args(self._zoom_identifier))
+        if self._svg_filename:
+            args["svgFilename"] = self._svg_filename
+        args.update(self._render_option_args())
         return args
 
     def __call__(

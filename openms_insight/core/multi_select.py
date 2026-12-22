@@ -175,11 +175,20 @@ def values_in_region(
     column: str,
     region: dict[str, Any],
 ) -> list[Any] | None:
-    """Distinct values of ``column`` over the points of ``frame`` in ``region``."""
-    if isinstance(frame, pl.LazyFrame):
-        frame = frame.select(x_column, y_column, column).collect()
-    else:
-        frame = frame.select(x_column, y_column, column)
+    """Distinct values of ``column`` over the points of ``frame`` in ``region``.
+
+    The region's bounding box is applied as a filter before the points are
+    loaded, so a parquet scan reads only the points that can lie inside it.
+    """
+    xs = [float(v) for v in region.get("x") or []]
+    ys = [float(v) for v in region.get("y") or []]
+    selected = frame.lazy().select(x_column, y_column, column)
+    if xs and ys:
+        selected = selected.filter(
+            pl.col(x_column).is_between(min(xs), max(xs))
+            & pl.col(y_column).is_between(min(ys), max(ys))
+        )
+    frame = selected.collect()
     if frame.height == 0:
         return None
     mask = region_mask(frame[x_column].to_numpy(), frame[y_column].to_numpy(), region)

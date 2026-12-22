@@ -1,0 +1,25 @@
+{
+  "type": "render",
+  "view": "v",
+  "args": {
+    "component": "PlotlyLineplot",
+    "interactivity": {
+      "peak": "peak_id"
+    },
+    "filters": {
+      "spectrum": "scan_id"
+    },
+    "height": 400,
+    "xColumn": "mz"
+  },
+  "selection": {
+    "session": "s-1",
+    "revision": 3,
+    "values": {
+      "spectrum": 5
+    }
+  },
+  "data": {
+    "status": "stale"
+  }
+}

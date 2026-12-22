@@ -8,11 +8,6 @@ import polars as pl
 
 from ..core.base import BaseComponent
 from ..core.cache import atomic_write
-from ..core.image_format import image_format_args, validate_image_format
-from ..core.measure import (
-    measure_args,
-    validate_measure,
-)
 from ..core.multi_select import (
     combine,
     normalize_multi_select,
@@ -108,6 +103,9 @@ class Heatmap(BaseComponent):
     _supports_stepper = True
 
     _component_type: str = "heatmap"
+    _render_features = ("measure", "image_format")
+    # Its zoom picks the resolution of the data: part of the cache configuration
+    _own_render_options = ("zoom_identifier",)
 
     # Data that grows while it is shown (e.g. a live acquisition) changes in a
     # few rows per refresh: only those are sent again
@@ -338,11 +336,11 @@ class Heatmap(BaseComponent):
         self._boxes_config: dict[str, Any] = {}
         self._boxes_key: str | None = None
 
-        # Render-time options, kept out of the cache config (see core/measure.py)
-        self._measure = validate_measure(measure)
-
-        # Render-time option, kept out of the cache config (see core/image_format.py)
-        self._image_format = validate_image_format(image_format, allow_none=True)
+        # Render-time options, kept out of the cache config (see core/render_options.py)
+        self._set_render_options(
+            measure=measure,
+            image_format=image_format,
+        )
 
         # Render-time options: every level keeps all columns of the data, so the
         # columns are only picked when the data is sent (not part of the cache)
@@ -1753,8 +1751,7 @@ class Heatmap(BaseComponent):
         # Add any extra config options
         args.update(self._config)
 
-        args.update(measure_args(self._measure))
-        args.update(image_format_args(self._image_format))
+        args.update(self._render_option_args())
         return args
 
     # ------------------------------------------------------------------
