@@ -11,6 +11,7 @@ from .peak_map import PeakMap
 from .plot3d import Plot3D
 from .protein_sequence_view import ProteinSequenceView, pyopenms_modification_library
 from .protein_structure_view import ProteinStructureView
+from .sequence_coverage import SequenceCoverage
 from .series_plot import SeriesPlot
 from .table import Table
 from .volcanoplot import VolcanoPlot
@@ -31,4 +32,5 @@ __all__ = [
     "pyopenms_modification_library",
     "ProteinStructureView",
     "OligomerTable",
+    "SequenceCoverage",
 ]

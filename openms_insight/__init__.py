@@ -19,6 +19,7 @@ from .components.protein_sequence_view import (
     pyopenms_modification_library,
 )
 from .components.protein_structure_view import ProteinStructureView
+from .components.sequence_coverage import SequenceCoverage
 from .components.sequenceview import SequenceView, SequenceViewResult
 from .components.series_plot import SeriesPlot
 from .components.table import Table
@@ -75,6 +76,7 @@ __all__ = [
     "pyopenms_modification_library",
     "ProteinStructureView",
     "OligomerTable",
+    "SequenceCoverage",
     # Utilities
     "get_component_annotations",
     "clear_component_annotations",
