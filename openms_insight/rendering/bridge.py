@@ -1295,9 +1295,9 @@ def _render_component(
         prefetched_data, prefetched_hash, auto_selected = prefetched
         prefetch_changed_state = prefetch_changed_state or auto_selected
         initial_state = state_manager.get_state_for_vue()
-        if st.session_state[_SENT_HASH_KEY].get(key) == prefetched_hash and not any(
-            k in prefetched_data for k in _NAVIGATION_KEYS
-        ):
+        if st.session_state[_SENT_HASH_KEY].get(
+            key
+        ) == prefetched_hash and not _asks_vue_to_act(prefetched_data):
             # The new state left the data as it was (a click in this table
             # selects a row on the page it shows): the view holds it already
             data_payload = {
