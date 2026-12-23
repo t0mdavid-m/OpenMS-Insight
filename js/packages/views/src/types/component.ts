@@ -573,6 +573,13 @@ export interface SeriesPlotComponentArgs extends BaseComponentArgs, MeasureArgs,
   switchDefault?: string
   /** Identifiers a "Clear selection" button sets to null. */
   clearIdentifiers?: string[]
+  /** Labelled x markers sorted by x (x_markers): guides with their labels */
+  xMarkers?: Array<{ x: number; label: string; color?: string }> | null
+  xMarkerTolerance?: number | null
+  /** State identifier of an x range to shade ([low, high], a centre or a stored zoom) */
+  windowIdentifier?: string
+  windowTolerance?: number
+  windowToleranceUnit?: 'Da' | 'ppm' | 'm/z'
 }
 
 /**
