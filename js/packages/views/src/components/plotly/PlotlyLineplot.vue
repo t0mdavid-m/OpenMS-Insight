@@ -112,7 +112,8 @@ export default defineComponent({
     const streamlitDataStore = useStreamlitDataStore()
     const selectionStore = useSelectionStore()
     const measure = useMeasure(() => !!props.args.measure)
-    const labels = usePeakLabels(() => !!props.args.peakLabels)
+    // With annotations kept by the engine, labels are made there (Annotate) and stay
+    const labels = usePeakLabels(() => !!props.args.peakLabels && !props.args.annotations)
     const pinZoom = usePinZoom(() => !!props.args.keepZoom)
     const topPeaks = useTopPeakLabels(
       () => props.args.topPeakLabels ?? 0,

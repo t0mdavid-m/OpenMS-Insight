@@ -189,6 +189,14 @@ export class ProtocolAdapter {
       const nonce = String(event.nonce ?? `${Date.now()}-${Math.random()}`)
       messages.push({ type: 'event', view, nonce, event })
     }
+    // What the user marked on the view, as an action of its own beside the
+    // view's: every change the engine has not acknowledged, numbered, so it
+    // applies each once however often it is sent (stores/annotations.ts)
+    const marked = state._annotationChanges as { client: string; ops: unknown[] } | undefined
+    if (marked && marked.ops.length > 0) {
+      const nonce = `${Date.now()}-${Math.random()}`
+      messages.push({ type: 'event', view, nonce, event: { type: 'annotations', ...marked } })
+    }
     const annotations = (state._annotations ?? null) as Record<string, unknown[]> | null
     if (stable(annotations) !== this.annotations) {
       this.annotations = stable(annotations)

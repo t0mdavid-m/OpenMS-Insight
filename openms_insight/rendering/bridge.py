@@ -43,6 +43,13 @@ from ..core.payload import (
     row_sources,
     source_runs,
 )
+from ..core.user_annotations import (
+    ANNOTATION_EVENT,
+    annotation_args,
+    annotation_target,
+    apply_annotation_event,
+    dispatch_event,
+)
 
 # Configure debug logging for hash tracking
 _DEBUG_HASH_TRACKING = os.environ.get("SVC_DEBUG_HASH", "").lower() == "true"
@@ -152,6 +159,18 @@ _CACHE_GENERATION_KEY = "__cache_generation__"
 
 # Session key: per component key, the nonce of the last view action applied
 _HANDLED_EVENTS_KEY = "_svc_handled_events"
+
+# Per component key with an annotation store: (store, scope, author) as the
+# component was rendered last. A view's annotation changes are applied from
+# here at the start of a run (see save_pending_annotations)
+_ANNOTATED_KEY = "_svc_annotated_components"
+# Per component key: which of its view's annotation changes were handled
+# (core.user_annotations.apply_annotation_event)
+_ANNOTATION_RECORDS_KEY = "_svc_annotation_records"
+# Per component key: the ``seq`` of the last value read for annotation changes
+_ANNOTATION_VALUES_KEY = "_svc_annotation_values"
+# The script run at whose start the views' annotation changes were applied
+_ANNOTATION_RUN_KEY = "_svc_annotation_run"
 
 # The height each component's frame last had, per Streamlit key: a component
 # drawn again (another view, a rerun after a page switch) reserves that space
@@ -972,6 +991,81 @@ def get_component_annotations(component_key: str | None) -> pl.DataFrame | None:
     return _core_get_component_annotations(component_key)
 
 
+def save_pending_annotations() -> None:
+    """Keep the annotation changes the views sent that are not kept yet.
+
+    What a person marks on a view reaches Python as part of the view's value,
+    and a component's value is otherwise read when the component is drawn.
+    That is too late for a mark made just before the page shows something else
+    (another view, another page), and late in an app that takes long to get to
+    its components. So the values of all annotated components are read here,
+    before anything is drawn: the first component a script run renders, and
+    ``defer_reruns()``, call this once per run. A page that may draw none of them (any page a
+    user can go to from one with annotated views) calls it itself at its start.
+
+    Each change is applied once, however often its view sends it, and to the
+    store and scope its component had when it was last drawn.
+    """
+    registry = st.session_state.get(_ANNOTATED_KEY)
+    if not registry:
+        return
+    records = st.session_state.setdefault(_ANNOTATION_RECORDS_KEY, {})
+    read = st.session_state.setdefault(_ANNOTATION_VALUES_KEY, {})
+    for key in list(registry):
+        if key not in st.session_state:
+            # Not drawn in the last run: Streamlit dropped its value, the view
+            # is gone
+            del registry[key]
+            records.pop(key, None)
+            read.pop(key, None)
+            continue
+        value = st.session_state.get(key)
+        seq = value.get("seq") if isinstance(value, dict) else None
+        if seq is None or read.get(key) == seq:
+            continue
+        read[key] = seq
+        store, scope, author = registry[key]
+        for message in _view_messages(value)[1]:
+            event = message.get("event")
+            if message["type"] == "event" and event.get("type") == ANNOTATION_EVENT:
+                apply_annotation_event(
+                    store, scope, author, event, records.setdefault(key, {})
+                )
+
+
+def _save_annotations_once() -> None:
+    """``save_pending_annotations()``, once per script run."""
+    if not st.session_state.get(_ANNOTATED_KEY):
+        return
+    from streamlit.runtime.scriptrunner import get_script_run_ctx
+
+    # A run is known by its cursors (see _sent_this_run); without a script run
+    # (a test) every call counts as a new one
+    run = getattr(get_script_run_ctx(), "cursors", None)
+    if run is not None and st.session_state.get(_ANNOTATION_RUN_KEY) is run:
+        return
+    st.session_state[_ANNOTATION_RUN_KEY] = run
+    save_pending_annotations()
+
+
+def _annotation_record(key: str, component: Any) -> dict[str, Any] | None:
+    """Note where the component under ``key`` keeps annotations, for the next
+    run's ``save_pending_annotations()``; return what is kept of its view's
+    changes (None for a component that keeps no annotations)."""
+    target = annotation_target(component)
+    if target is None:
+        if key in st.session_state.get(_ANNOTATED_KEY, ()):
+            for name in (
+                _ANNOTATED_KEY,
+                _ANNOTATION_RECORDS_KEY,
+                _ANNOTATION_VALUES_KEY,
+            ):
+                st.session_state.get(name, {}).pop(key, None)
+        return None
+    st.session_state.setdefault(_ANNOTATED_KEY, {})[key] = target
+    return st.session_state.setdefault(_ANNOTATION_RECORDS_KEY, {}).setdefault(key, {})
+
+
 @contextlib.contextmanager
 def defer_reruns() -> Iterator[None]:
     """
@@ -995,6 +1089,7 @@ def defer_reruns() -> Iterator[None]:
         # own reruns): the outer block reruns once for both
         yield
         return
+    _save_annotations_once()
     _apply_new_vue_values()
     _mark_run("deferring")
     pending = [False]
@@ -1131,6 +1226,10 @@ def _render_component(
     Returns:
         The value returned by the Vue component
     """
+    # What people marked on any view since the last run is kept before the first
+    # component of the run is drawn, so each view is sent what it holds now
+    _save_annotations_once()
+
     # === PHASE 0: Generate key and get component info ===
     from streamlit.runtime.scriptrunner import get_script_run_ctx
 
@@ -1336,6 +1435,10 @@ def _render_component(
     state_args = getattr(component, "_state_args", None)
     if callable(state_args):
         component_args.update(state_args(initial_state))
+    # What people marked on the data the view shows, and which of the view's own
+    # changes are kept (core/user_annotations.py)
+    annotation_record = _annotation_record(key, component)
+    component_args.update(annotation_args(component, initial_state, annotation_record))
 
     # === PHASE 2: Call vue_func to get Vue's request ===
     vue_func = get_vue_component_function()
@@ -1391,12 +1494,20 @@ def _render_component(
                 st.session_state[_BATCH_RESEND_KEY] = True
                 must_rerun = True
             elif message["type"] == "event":
-                # An action the view sent (e.g. a file the user chose)
                 event = message["event"]
+                if event.get("type") == ANNOTATION_EVENT:
+                    # Annotation changes are numbered and were applied before
+                    # anything rendered (save_pending_annotations). One that was
+                    # not known then is applied now, and the view drawn again
+                    # to be told it is kept
+                    if dispatch_event(component, event, annotation_record):
+                        must_rerun = True
+                    continue
+                # An action the view sent (e.g. a file the user chose)
                 handled_events = st.session_state.setdefault(_HANDLED_EVENTS_KEY, {})
                 if handled_events.get(key) != message["nonce"]:
                     handled_events[key] = message["nonce"]
-                    if component._handle_event(event):
+                    if dispatch_event(component, event):
                         must_rerun = True
             elif message["type"] == "annotate":
                 # Annotations other components read (e.g. a sequence view's

@@ -24,6 +24,7 @@
         </template>
       </v-select>
       <FullscreenButton />
+      <AnnotationButton />
       <div class="d-flex align-center">
         <v-checkbox
           v-if="sites.internalCount > 0"
@@ -128,6 +129,7 @@
 <script lang="ts">
 import { defineComponent, markRaw, type PropType } from 'vue'
 import FullscreenButton from '@/components/FullscreenButton.vue'
+import AnnotationButton from '@/components/annotations/AnnotationButton.vue'
 import type { Theme } from '@/host'
 import { useStreamlitDataStore } from '@/stores/streamlit-data'
 import { useSelectionStore } from '@/stores/selection'
@@ -197,7 +199,7 @@ type Model = any
 
 export default defineComponent({
   name: 'ProteinStructureView',
-  components: { FullscreenButton },
+  components: { AnnotationButton, FullscreenButton },
   props: {
     args: {
       type: Object as PropType<ProteinStructureViewComponentArgs>,

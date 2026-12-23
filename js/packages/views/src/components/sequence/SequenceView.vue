@@ -17,6 +17,7 @@
           size="small"
         />
         <FullscreenButton />
+        <AnnotationButton />
         <v-btn variant="text" icon size="small" :disabled="sequence.length === 0" @click="copySequence">
           <v-icon>mdi-content-copy</v-icon>
           <v-tooltip activator="parent" location="bottom">Copy sequence to clipboard</v-tooltip>
@@ -190,6 +191,7 @@
 import HelpIcon from '@/components/common/HelpIcon.vue'
 import { defineComponent } from 'vue'
 import FullscreenButton from '@/components/FullscreenButton.vue'
+import AnnotationButton from '@/components/annotations/AnnotationButton.vue'
 import { useStreamlitDataStore } from '@/stores/streamlit-data'
 import { useSelectionStore } from '@/stores/selection'
 import type { Theme } from '@/host'
@@ -214,6 +216,7 @@ function toSuperscript(n: number): string {
 export default defineComponent({
   name: 'SequenceView',
   components: {
+    AnnotationButton,
     FullscreenButton,
     HelpIcon,
     AminoAcidCell,

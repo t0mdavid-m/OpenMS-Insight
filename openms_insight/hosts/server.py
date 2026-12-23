@@ -51,6 +51,7 @@ from ..core.panel import panel_args
 from ..core.payload import as_delta, hash_data, payload_key
 from ..core.session import get_session_store, use_session_store
 from ..core.state import StateManager
+from ..core.user_annotations import ANNOTATION_EVENT, annotation_args, dispatch_event
 
 if TYPE_CHECKING:
     from starlette.applications import Starlette
@@ -151,6 +152,9 @@ class _Link:
     versions: dict[str, Any] = field(default_factory=dict)
     # Whether the view takes tables in binary frames (binary_frame)
     binary: bool = False
+    # Which of the view's annotation changes were handled
+    # (core.user_annotations.apply_annotation_event)
+    annotations: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -239,6 +243,9 @@ class InsightServer:
         state_args = getattr(component, "_state_args", None)
         if callable(state_args):
             args.update(state_args(state))
+        # What people marked on the data the view shows, and which of the view's
+        # own changes are kept
+        args.update(annotation_args(component, state, link.annotations))
         filters = getattr(component, "_filters", None) or {}
         args = view_args(component, args)
         args_json = json.dumps(args, sort_keys=True)
@@ -282,16 +289,18 @@ class InsightServer:
             "data": data,
         }
 
-    def _apply(self, view_id: str, message: dict[str, Any]) -> bool:
-        """Apply a select, event or annotate message; return whether views must
-        redraw."""
+    def _apply(self, view_id: str, message: dict[str, Any], link: _Link) -> bool:
+        """Apply a select, event or annotate message of the view on ``link``;
+        return whether views must redraw."""
         if message["type"] == "select":
             return StateManager().apply_changes(message["changes"], message["base"])
         # An event or annotations may change data beyond the state (a
         # component's own settings, annotations another view reads)
         get_session_store().pop(_PREPARED_KEY, None)
         if message["type"] == "event":
-            return bool(self._views[view_id].component._handle_event(message["event"]))
+            return dispatch_event(
+                self._views[view_id].component, message["event"], link.annotations
+            )
         if message["type"] == "annotate":
             annotations = decode_annotations(message["annotations"])
             return _store_component_annotations(view_id, annotations)
@@ -299,21 +308,34 @@ class InsightServer:
 
     # --- Transport ---------------------------------------------------------------
 
-    async def _send(self, session_id: str, session: _Session, view_id: str) -> None:
+    async def _send(
+        self,
+        session_id: str,
+        session: _Session,
+        view_id: str,
+        only_new: bool = False,
+    ) -> None:
+        """Send a view its render, or the selection if it holds the rest.
+
+        ``only_new``: nothing is sent to a view that would only get the
+        selection, for a change that altered none.
+        """
         link = session.links.get(view_id)
         if link is None:
             return
 
-        def render() -> str | bytes:
+        def render() -> tuple[str, str | bytes]:
             tables: list[tuple[str, str, bytes]] | None = [] if link.binary else None
             with use_session_store(session.store):
                 message = self._render(session_id, view_id, link, tables)
             validate_to_view(message)
             if tables:
-                return binary_frame(message, tables)
-            return json.dumps(message)
+                return message["type"], binary_frame(message, tables)
+            return message["type"], json.dumps(message)
 
-        frame = await asyncio.to_thread(render)
+        kind, frame = await asyncio.to_thread(render)
+        if only_new and kind == "selection":
+            return
         if isinstance(frame, bytes):
             await link.socket.send_bytes(frame)
         else:
@@ -351,11 +373,19 @@ class InsightServer:
 
                     def apply(message: dict[str, Any] = message) -> bool:
                         with use_session_store(session.store):
-                            return self._apply(view_id, message)
+                            return self._apply(view_id, message, link)
 
                     if await asyncio.to_thread(apply):
+                        # What a view marked alters no selection: only the views
+                        # it changes the arguments of are sent anything (the
+                        # view itself, which is told what is kept, and views
+                        # that show the same annotations)
+                        marked = (
+                            message["type"] == "event"
+                            and message["event"].get("type") == ANNOTATION_EVENT
+                        )
                         for other in list(session.links):
-                            await self._send(session_id, session, other)
+                            await self._send(session_id, session, other, marked)
         except Exception as err:  # disconnect or a closed socket
             if type(err).__name__ != "WebSocketDisconnect":
                 raise

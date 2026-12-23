@@ -62,6 +62,15 @@ and the same Vue arguments on every component that offers it
 (`core/render_options.py`).
 _Avoid_: display option, view flag, toolbar option
 
+**User annotation**:
+Something a person or an assistant marks on a view: a label on a point, a note,
+a line, a range, a box, or a note on the view as a whole. Kept in files by an
+`AnnotationStore`, one document per view and data shown
+(`core/user_annotations.py`). Not a fragment annotation, which a sequence view
+computes and hands to the spectrum beside it (`core/annotations.py`), and not
+sample metadata.
+_Avoid_: comment, markup, bookmark
+
 **Session store**:
 The mapping that holds the engine's per-user state: a `StateManager`'s selection
 state and a paginated table's bookkeeping. `st.session_state` under Streamlit;

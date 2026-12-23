@@ -29,6 +29,13 @@ export interface BaseComponentArgs {
   toolbarSettings?: import('@/utils/settings').SettingArgs[]
   /** The view's key, title and linking identifiers, for the full screen panel (core/panel.py). */
   panel?: { key: string; title: string; identifiers: string[] }
+  /**
+   * What was marked on the data the view shows (labels, notes, lines, ranges,
+   * boxes), sent when the engine keeps annotations for it
+   * (core/user_annotations.py), and which of the view's own changes the engine
+   * has handled. Its presence lets the user annotate the view.
+   */
+  annotations?: import('@/utils/annotations').AnnotationArgs
 }
 
 /**
