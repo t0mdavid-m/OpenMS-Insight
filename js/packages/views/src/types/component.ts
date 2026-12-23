@@ -197,6 +197,8 @@ export interface TableComponentArgs extends BaseComponentArgs {
   fillHeight?: boolean
   fillRow?: boolean
   rowOverview?: boolean
+  /** Groups of columns drawn as bars scaled to the row's largest value in the group */
+  rowBars?: Array<{ fields: string[], colors?: Record<string, string>, faint?: string[], values?: boolean }>
   rowOverviewTitle?: string
   /** A button per row and action, sending the row to Python */
   rowActions?: Array<{ id: string, icon: string, label?: string }>
