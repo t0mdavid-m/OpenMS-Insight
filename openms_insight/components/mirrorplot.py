@@ -49,6 +49,7 @@ class MirrorPlot(BaseComponent):
         "peak_labels",
         "image_format",
         "keep_zoom",
+        "relative_intensity",
         "top_peak_labels",
         "zoom_identifier",
         "x_markers",
@@ -93,6 +94,7 @@ class MirrorPlot(BaseComponent):
         config: dict[str, Any] | None = None,
         image_format: str | None = None,
         keep_zoom: bool = False,
+        relative_intensity: bool = False,
         top_peak_labels: int = 10,
         show_top_peak_labels: bool = False,
         zoom_identifier: str | None = None,
@@ -187,6 +189,11 @@ class MirrorPlot(BaseComponent):
                 gets new data, e.g. when another spectrum is selected; unpinned,
                 each new spectrum is shown in full. Double-click still resets
                 the zoom. Render-time only: not part of the cache.
+            relative_intensity: Start with each spectrum's intensities shown
+                as a percentage of its own highest peak, so a theoretical and
+                a measured spectrum share one scale (default False). The
+                "Relative" button in the toolbar switches between relative and
+                absolute intensities. Render-time only: not part of the cache.
             top_peak_labels: How many of the most intense peaks in view the
                 "Label top peaks" button in the mode bar labels with their
                 value, on each side (default 10 per side, at most 200; 0 removes
@@ -257,6 +264,7 @@ class MirrorPlot(BaseComponent):
             peak_labels=peak_labels,
             image_format=image_format,
             keep_zoom=keep_zoom,
+            relative_intensity=relative_intensity,
             top_peak_labels=top_peak_labels,
             show_top_peak_labels=show_top_peak_labels,
             zoom_identifier=zoom_identifier,
