@@ -1,8 +1,8 @@
 version: 2
 updates:
-  # JavaScript dependencies of the component bundle.
+  # JavaScript dependencies of the npm workspace (contracts and views).
   - package-ecosystem: "npm"
-    directory: "/js-component"
+    directory: "/js"
     schedule:
       interval: "weekly"
     commit-message:
