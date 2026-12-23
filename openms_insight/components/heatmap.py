@@ -1715,6 +1715,7 @@ class Heatmap(BaseComponent):
         max_boxes: int = 5000,
         centers: tuple[str, str] | None = None,
         rectangles: bool = True,
+        text_column: str | None = None,
     ) -> "Heatmap":
         """
         Draw rectangles over the points, e.g. the extent of LC-MS features.
@@ -1741,6 +1742,9 @@ class Heatmap(BaseComponent):
             rectangles: Draw the rectangles. False with ``centers`` draws only
                 the dots; the rectangles still decide what a click selects and
                 which boxes are in the visible range.
+            text_column: Column with a text per box (e.g. a feature's RT, m/z
+                and charge), shown when the pointer is over its dot. Needs
+                ``centers``. ``<br>`` breaks a line.
 
         Returns:
             Self for method chaining
@@ -1752,6 +1756,10 @@ class Heatmap(BaseComponent):
             raise ValueError("selection= needs id_column=")
         if not rectangles and centers is None:
             raise ValueError("rectangles=False needs centers=, or nothing is drawn")
+        if text_column is not None and centers is None:
+            raise ValueError(
+                "text_column= needs centers=: the text is shown on the dots"
+            )
         columns = {
             x_range[0]: "x0",
             x_range[1]: "x1",
@@ -1766,6 +1774,8 @@ class Heatmap(BaseComponent):
         if centers is not None:
             selected += [pl.col(centers[0]).alias("cx"), pl.col(centers[1]).alias("cy")]
             coordinates += ["cx", "cy"]
+        if text_column is not None:
+            selected.append(pl.col(text_column).cast(pl.Utf8).alias("text"))
         frame = frame.select(selected).collect()
         self._boxes = frame.with_columns(
             pl.col(c).cast(pl.Float64) for c in coordinates
@@ -1777,6 +1787,7 @@ class Heatmap(BaseComponent):
             "maxBoxes": max_boxes,
             "centers": centers is not None,
             "rectangles": rectangles,
+            "text": text_column is not None,
         }
         self._boxes_key = (
             f"{self._boxes.hash_rows().sum()}:{self._boxes.height}:{self._boxes_config}"
