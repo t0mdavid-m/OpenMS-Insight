@@ -1,4 +1,4 @@
-"""A shaded m/z window on LinePlot, driven by the shared state: ``window_identifier``.
+"""A shaded x window on LinePlot, MirrorPlot and SeriesPlot, driven by the shared state: ``window_identifier``.
 
 A plot given a ``window_identifier`` shades the x range stored there, for
 example the m/z window an extracted ion chromatogram (XIC) elsewhere on the
@@ -6,6 +6,8 @@ page is built from. The stored value is plain JSON:
 
 * a number: the centre, widened by ``window_tolerance`` on each side;
 * ``[low, high]``: that range as it is;
+* a stored zoom, ``{"x": [low, high]}`` or a heatmap's
+  ``{"xRange": [low, high]}``: its x range (the band follows another plot's zoom);
 * ``None`` (or nothing): no band.
 
 ``window_tolerance`` is a number of Da (default 0.01) or a string such as

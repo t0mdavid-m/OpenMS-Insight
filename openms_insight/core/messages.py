@@ -3,8 +3,9 @@
 Both hosts, the Streamlit bridge and the WebSocket server, send the same
 ``render`` and ``selection`` messages (``openms_insight.contracts``,
 docs/view-protocol.md). They differ only in how a table travels: the server
-encodes it as base64 Arrow IPC in the message, Streamlit hands it to its own
-Arrow transport and leaves ``arrow`` empty (``encode`` below).
+encodes it as base64 Arrow IPC in the message, or as bytes in a binary frame
+beside it (``hosts.server.binary_frame``), Streamlit hands it to its own Arrow
+transport and leaves ``arrow`` empty (``encode`` below).
 """
 
 from __future__ import annotations
@@ -29,8 +30,8 @@ def is_frame(value: Any) -> bool:
     return hasattr(value, "to_arrow") or type(value).__name__ == "DataFrame"
 
 
-def encode_table(frame: Any) -> dict[str, str]:
-    """A pandas or polars DataFrame as {"arrow": base64 Arrow IPC stream}."""
+def arrow_ipc(frame: Any) -> bytes:
+    """A pandas or polars DataFrame as an Arrow IPC stream."""
     import pyarrow as pa
 
     if hasattr(frame, "to_arrow"):  # polars
@@ -40,7 +41,12 @@ def encode_table(frame: Any) -> dict[str, str]:
     sink = pa.BufferOutputStream()
     with pa.ipc.new_stream(sink, table.schema) as writer:
         writer.write_table(table)
-    return {"arrow": base64.b64encode(sink.getvalue().to_pybytes()).decode()}
+    return sink.getvalue().to_pybytes()
+
+
+def encode_table(frame: Any) -> dict[str, str]:
+    """A pandas or polars DataFrame as {"arrow": base64 Arrow IPC stream}."""
+    return {"arrow": base64.b64encode(arrow_ipc(frame)).decode()}
 
 
 def inline(kind: str, name: str, frame: Any) -> dict[str, str]:

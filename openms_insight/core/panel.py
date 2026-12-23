@@ -2,7 +2,7 @@
 
 In full screen a view can show its whole panel: every view on the page linked to
 it through the selection state, arranged side by side (see
-``js-component/src/utils/panel``). Two views are linked when they name a common
+``js/packages/views/src/utils/panel``). Two views are linked when they name a common
 identifier, as a filter, as interactivity, as a multi-selection or as a shared
 zoom; the panel is every view reachable that way.
 

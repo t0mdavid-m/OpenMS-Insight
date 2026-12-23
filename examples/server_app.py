@@ -5,12 +5,16 @@
     # open http://127.0.0.1:8000
 
 Click a scan in the table: the spectrum below shows its peaks. With the views
-built as a library (npm run build-lib in js-component), the same views are also
+built as a library (npm run build-lib in js/packages/views), the same views are also
 at http://127.0.0.1:8000/elements as <openms-insight-view> custom elements.
 
 Right-click the spectrum to annotate it (a label on a peak, a note, a line, a
 range). What is marked is kept per scan in the folder named below, so it is
 there again after a reload; an app keeps that folder with its data.
+
+The same app in the desktop shell (desktop/README.md):
+
+    python -m openms_insight.hosts.desktop examples/server_app.py:app
 """
 
 import sys
@@ -59,9 +63,17 @@ def build(cache_path: str) -> InsightServer:
     return server
 
 
+def app() -> InsightServer:
+    """The app for the desktop shell, with its caches where the shell keeps
+    them (a temporary folder outside an installed app)."""
+    from openms_insight.hosts.desktop import data_dir
+
+    return build(str(data_dir("example")))
+
+
 if __name__ == "__main__":
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8000
-    lib = Path(__file__).resolve().parent.parent / "js-component" / "lib"
+    lib = Path(__file__).resolve().parent.parent / "js" / "packages" / "views" / "lib"
     folder = tempfile.mkdtemp(prefix="openms_insight_example_")
     print(f"Annotations are kept in {Path(folder) / 'annotations'}")
     build(folder).run(port=port, lib_dir=lib if lib.exists() else None)

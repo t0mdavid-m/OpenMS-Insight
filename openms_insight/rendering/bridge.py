@@ -10,7 +10,13 @@ from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
 import polars as pl
-import streamlit as st
+
+from ..core.session import STREAMLIT_MISSING
+
+try:
+    import streamlit as st
+except ImportError as e:  # the streamlit extra is not installed
+    raise ImportError(STREAMLIT_MISSING) from e
 
 from ..contracts import ProtocolError, validate_to_engine, validate_to_view
 
@@ -21,7 +27,9 @@ from ..core.annotations import (  # noqa: F401
     _store_component_annotations,
     clear_component_annotations,
     decode_annotations,
-    get_component_annotations,
+)
+from ..core.annotations import (
+    get_component_annotations as _core_get_component_annotations,
 )
 from ..core.messages import keep, selection_state, view_args, view_data
 from ..core.multi_select import match_selection
@@ -103,14 +111,19 @@ _RUN_SENT_KEY = "_svc_run_sent_hashes"
 # applied once.
 _HANDLED_VALUES_KEY = "_svc_handled_values"
 # Per component: the ``seq`` of the last value whose select messages were
-# applied (defer_reruns applies them before any component renders)
+# applied (the first view drawn in a run applies them for every view, see
+# _begin_run)
 _APPLIED_SELECTS_KEY = "_svc_applied_selects"
 # Per component: the scope (see Table.auto_selection_scope) its first row was
 # last selected in, or selected by the user in
 _AUTO_SELECTION_SCOPE_KEY = "_svc_auto_selection_scopes"
-# Per component rendered inside defer_reruns(): its StateManager's session key
-# (see defer_reruns)
+# Per component drawn: its StateManager's session key, so that what its view
+# sent is applied before any view of the next run draws (see _begin_run)
 _DEFERRED_COMPONENTS_KEY = "_svc_deferred_components"
+# The views drawn in the current script run: (run, {key: (session key of the
+# StateManager, state the view was sent)}). A run reruns only when one of them
+# was sent a state that changed since (see _stale_views).
+_RUN_VIEWS_KEY = "_svc_run_views"
 
 # Session state key for per-component data cache
 # Each component stores exactly one entry (current filter state)
@@ -545,20 +558,17 @@ def _prefetch(
     state: dict[str, Any],
 ) -> tuple[dict[str, Any], str, bool] | None:
     """
-    Data for the current state when no payload is cached for it, inside
-    defer_reruns() only (else None).
+    Data for the current state when no payload is cached for it.
 
     Rendered one after another, a component that sees a selection made earlier in
-    the same run has no payload cached for it. Outside defer_reruns() it reruns
-    the script at once and sends the data then. Inside, the rerun only comes at
-    the end, so the data is computed now and sent in this run.
+    the same run (a click, applied before the first view drew) has no payload
+    cached for it. Its data is computed now and sent in this run, instead of in
+    a rerun of its own.
 
     Returns (payload, hash, whether the state changed), or None when the data
     cannot be sent yet: a filter has no value, or preparing the data changed the
     state it depends on (e.g. table navigation).
     """
-    if _deferred_rerun.get() is None:
-        return None
     filters = getattr(component, "_filters", None) or {}
     filter_defaults = getattr(component, "_filter_defaults", None) or {}
     if any(
@@ -874,10 +884,14 @@ def _view_messages(value: Any) -> tuple[Any, list[dict[str, Any]]]:
 
 
 def _apply_selects(
-    key: str, state_manager: "StateManager", seq: Any, messages: list[dict[str, Any]]
+    key: str,
+    state_manager: "StateManager",
+    seq: Any,
+    messages: list[dict[str, Any]],
+    annotations: bool = False,
 ) -> bool:
     """Apply the select messages of value ``seq`` once; return whether the
-    state changed."""
+    state changed. With ``annotations``, store its annotate messages too."""
     applied = st.session_state.setdefault(_APPLIED_SELECTS_KEY, {})
     if seq is None or applied.get(key) == seq:
         return False
@@ -887,16 +901,22 @@ def _apply_selects(
         if message["type"] == "select":
             if state_manager.apply_changes(message["changes"], message["base"]):
                 changed = True
+        elif annotations and message["type"] == "annotate":
+            _store_component_annotations(
+                key, decode_annotations(message["annotations"])
+            )
     return changed
 
 
 def _apply_new_vue_values() -> None:
     """
-    Apply the selections views sent since the last run, for the components
-    rendered inside defer_reruns(), before any of them renders.
+    Apply the selections and annotations views sent since the last run, before
+    any of them renders.
 
     Each value is applied once (by its ``seq``); its other messages are applied
-    in Phase 3 of the component's render.
+    in Phase 3 of the component's render. Storing the annotations now lets the
+    components that read them, drawn after or before the view that sent them,
+    read the new ones in this run.
     """
     from ..core.state import StateManager
 
@@ -907,7 +927,68 @@ def _apply_new_vue_values() -> None:
         if key not in st.session_state or session_key not in st.session_state:
             continue
         seq, messages = _view_messages(st.session_state.get(key))
-        _apply_selects(key, StateManager(session_key), seq, messages)
+        _apply_selects(key, StateManager(session_key), seq, messages, annotations=True)
+
+
+def _fragment_run(ctx: Any) -> bool:
+    """Whether the current run is a fragment's (st.fragment), which draws only
+    some of the page's views."""
+    return bool(getattr(ctx, "fragment_ids_this_run", None))
+
+
+def _begin_run() -> dict[str, tuple[str, dict[str, Any]]]:
+    """The views drawn in this run so far (see _RUN_VIEWS_KEY).
+
+    Called before the first view of a run draws (and before a component reads
+    annotations): it applies what every view sent since the last run, so a click
+    is seen by all views of the run, those drawn before the clicked one too,
+    and costs no rerun. A fragment's run leaves that to Phase 3, which reruns
+    the whole page for a change, as the views outside the fragment are not
+    drawn again.
+    """
+    from streamlit.runtime.scriptrunner import get_script_run_ctx
+
+    ctx = get_script_run_ctx()
+    run = getattr(ctx, "cursors", None)  # a new dict every run (_sent_this_run)
+    entry = st.session_state.get(_RUN_VIEWS_KEY)
+    if entry is not None and entry[0] is run:
+        return entry[1]
+    views: dict[str, tuple[str, dict[str, Any]]] = {}
+    st.session_state[_RUN_VIEWS_KEY] = (run, views)
+    if not _fragment_run(ctx):
+        _apply_new_vue_values()
+    return views
+
+
+def _stale_views(views: dict[str, tuple[str, dict[str, Any]]]) -> bool:
+    """Whether a view drawn in this run was sent a state that has changed since.
+
+    Every view is sent the whole selection state, so it is out of date once the
+    state changed after it drew (e.g. a table drawn below it selected its first
+    row). A change made before a view drew it sees: no rerun for that one.
+    """
+    from ..core.state import StateManager
+
+    current: dict[str, dict[str, Any]] = {}
+    for session_key, sent in views.values():
+        if session_key not in current:
+            current[session_key] = StateManager(session_key).get_state_for_vue()
+        if current[session_key] != sent:
+            return True
+    return False
+
+
+def get_component_annotations(component_key: str | None) -> pl.DataFrame | None:
+    """The annotations view ``component_key`` sent, as a DataFrame, or None.
+
+    Read in a run, they include those its view sent since the last run (see
+    _begin_run), also when the reader is drawn before that view.
+    """
+    from streamlit.runtime.scriptrunner import get_script_run_ctx
+
+    if get_script_run_ctx(suppress_warning=True) is not None:
+        _begin_run()
+    return _core_get_component_annotations(component_key)
 
 
 def save_pending_annotations() -> None:
@@ -918,8 +999,8 @@ def save_pending_annotations() -> None:
     That is too late for a mark made just before the page shows something else
     (another view, another page), and late in an app that takes long to get to
     its components. So the values of all annotated components are read here,
-    before anything is drawn: rendering a component and ``defer_reruns()`` call
-    this once per script run. A page that may draw none of them (any page a
+    before anything is drawn: the first component a script run renders, and
+    ``defer_reruns()``, call this once per run. A page that may draw none of them (any page a
     user can go to from one with annotated views) calls it itself at its start.
 
     Each change is applied once, however often its view sends it, and to the
@@ -990,16 +1071,13 @@ def defer_reruns() -> Iterator[None]:
     """
     Render several components with at most one rerun, after the last of them.
 
-    A component whose selection or data changed reruns the script so that every
-    component gets the new state. Rendered one after another, each component
-    that only now sees a new selection (e.g. the views of a table that was just
-    clicked) reruns the script again, so one click can cost one rerun per
-    component. Inside this block they all render first, with the state updated
-    in place, and the script reruns once at the end if any of them asked for it.
-
-    A click in one of them is applied before any of them renders, so the
-    components rendered before the clicked one see it too, and the click costs
-    no rerun at all unless preparing the data changes the state again.
+    Without this block a click already costs no rerun: it is applied before the
+    first view draws, and each view computes the data for the new state in the
+    same run. A component that changes the state while drawing (e.g. a table
+    that selects its first row once a filter changed) makes the views drawn
+    before it out of date, and reruns the script at once. Inside this block the
+    remaining components draw first, with the state updated in place, and the
+    script reruns once at the end, so a chain of such changes costs one rerun.
 
     Example:
         with defer_reruns():
@@ -1153,6 +1231,10 @@ def _render_component(
     _save_annotations_once()
 
     # === PHASE 0: Generate key and get component info ===
+    from streamlit.runtime.scriptrunner import get_script_run_ctx
+
+    run_views = _begin_run()
+    fragment_run = _fragment_run(get_script_run_ctx())
     if key is None:
         interactivity_str = json.dumps(component._interactivity or {}, sort_keys=True)
         key = f"svc_{component._cache_id}_{hashlib.md5(interactivity_str.encode()).hexdigest()[:8]}"
@@ -1221,11 +1303,9 @@ def _render_component(
     # - Now: Only send if cache matches current state AND annotation state matches
     cache_valid = False
     # Components rendered before this one have not seen the initial selection.
-    # Without defer_reruns() the cache miss below reruns anyway; with it, a
-    # prefetched payload would not, so the selection asks for the rerun itself.
-    prefetch_changed_state = (
-        initial_selection_changed and _deferred_rerun.get() is not None
-    )
+    # A prefetched payload below sends no rerun of its own, so the selection
+    # asks for one itself (in a fragment's run; elsewhere _stale_views sees it)
+    prefetch_changed_state = initial_selection_changed
     current_ann_hash = _compute_annotation_hash(component)
 
     if cached_entry is not None:
@@ -1302,18 +1382,35 @@ def _render_component(
     elif (
         prefetched := _prefetch(component, component_id, state_manager, initial_state)
     ) is not None:
-        # Inside defer_reruns(): the data for the current state, computed now
-        # and sent in this run rather than after the rerun
+        # The data for the current state, computed now and sent in this run
+        # rather than after a rerun
         prefetched_data, prefetched_hash, auto_selected = prefetched
         prefetch_changed_state = prefetch_changed_state or auto_selected
         initial_state = state_manager.get_state_for_vue()
-        data_payload = {
-            **prefetched_data,
-            "selection_store": initial_state,
-            "hash": prefetched_hash,
-            "dataChanged": True,
-            "awaitingFilter": False,
-        }
+        if st.session_state[_SENT_HASH_KEY].get(key) == prefetched_hash and not any(
+            k in prefetched_data for k in _NAVIGATION_KEYS
+        ):
+            # The new state left the data as it was (a click in this table
+            # selects a row on the page it shows): the view holds it already
+            data_payload = {
+                "selection_store": initial_state,
+                "hash": prefetched_hash,
+                "dataChanged": False,
+                "awaitingFilter": False,
+                **(
+                    {"_plotConfig": prefetched_data["_plotConfig"]}
+                    if "_plotConfig" in prefetched_data
+                    else {}
+                ),
+            }
+        else:
+            data_payload = {
+                **prefetched_data,
+                "selection_store": initial_state,
+                "hash": prefetched_hash,
+                "dataChanged": True,
+                "awaitingFilter": False,
+            }
         cache_valid = True
     else:
         # Cache MISS (no cache, or state mismatch) - don't send stale data
@@ -1360,6 +1457,7 @@ def _render_component(
         )
 
     result = vue_func(**kwargs)
+    run_views[key] = (state_manager._session_key, initial_state)
     if isinstance(result, dict):
         frame_height = result.get("frameHeight")
         if isinstance(frame_height, (int, float)) and frame_height > 0:
@@ -1368,12 +1466,14 @@ def _render_component(
     # === PHASE 3: Apply what the view sent FIRST ===
     # (or: a selection made in Phase 1 still needs its rerun)
     state_changed = prefetch_changed_state
-    if _deferred_rerun.get() is not None:
-        # Registered before the view sent anything, so its first value (a
-        # click) is applied before the page renders, like any later one
-        st.session_state.setdefault(_DEFERRED_COMPONENTS_KEY, {})[key] = (
-            state_manager._session_key
-        )
+    # Reruns whatever the state: the view lacks data, or what other components
+    # read changed in a way the state does not show
+    must_rerun = False
+    # Registered before the view sent anything, so its first value (a click) is
+    # applied before the page renders, like any later one
+    st.session_state.setdefault(_DEFERRED_COMPONENTS_KEY, {})[key] = (
+        state_manager._session_key
+    )
     seq, messages = _view_messages(result)
     handled = st.session_state.setdefault(_HANDLED_VALUES_KEY, {})
     if seq is not None and handled.get(key) != seq:
@@ -1392,7 +1492,7 @@ def _render_component(
                 # The view lacks its data. It goes out with the next render,
                 # which this run has passed: rerun, with every view's data
                 st.session_state[_BATCH_RESEND_KEY] = True
-                state_changed = True
+                must_rerun = True
             elif message["type"] == "event":
                 event = message["event"]
                 if event.get("type") == ANNOTATION_EVENT:
@@ -1401,20 +1501,20 @@ def _render_component(
                     # not known then is applied now, and the view drawn again
                     # to be told it is kept
                     if dispatch_event(component, event, annotation_record):
-                        state_changed = True
+                        must_rerun = True
                     continue
                 # An action the view sent (e.g. a file the user chose)
                 handled_events = st.session_state.setdefault(_HANDLED_EVENTS_KEY, {})
                 if handled_events.get(key) != message["nonce"]:
                     handled_events[key] = message["nonce"]
                     if dispatch_event(component, event):
-                        state_changed = True
+                        must_rerun = True
             elif message["type"] == "annotate":
                 # Annotations other components read (e.g. a sequence view's
                 # fragments): a change reruns only if someone reads them
                 annotations = decode_annotations(message["annotations"])
                 if _store_component_annotations(key, annotations):
-                    state_changed = True
+                    must_rerun = True
 
     # === PHASE 4: Get UPDATED state and prepare data ===
     # Now state reflects Vue's request (e.g., new page number after click)
@@ -1508,7 +1608,7 @@ def _render_component(
         # This handles cross-component filter changes where the affected component
         # needs to receive updated data (e.g., new total_rows/total_pages).
         if not cache_valid:
-            state_changed = True
+            must_rerun = True
             if _DEBUG_STATE_SYNC:
                 _logger.warning(
                     f"[Bridge:{component._cache_id}] Phase5: Cache was invalid, "
@@ -1529,9 +1629,16 @@ def _render_component(
                     f"filter_state includes {pagination_key}={pagination_val}"
                 )
 
-    # === PHASE 6: Rerun if state changed ===
-    # This will send the UPDATED data (now in cache) to Vue
-    if state_changed:
+    # === PHASE 6: Rerun if a view drawn in this run is out of date ===
+    # This will send the UPDATED data (now in cache) to Vue. A state change only
+    # reruns when a view drawn so far did not see it; the views drawn after this
+    # one see it in this run. A fragment's run reruns for any change, for the
+    # views outside the fragment.
+    if fragment_run:
+        rerun = must_rerun or state_changed
+    else:
+        rerun = must_rerun or _stale_views(run_views)
+    if rerun:
         if _DEBUG_STATE_SYNC:
             _logger.warning(
                 f"[Bridge:{component._cache_id}] Phase6: RERUN triggered, "
