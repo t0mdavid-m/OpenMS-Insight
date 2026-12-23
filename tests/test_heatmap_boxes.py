@@ -118,3 +118,49 @@ def test_selection_needs_an_id(mock_streamlit, temp_cache_dir, points, features)
             y_range=("mz_start", "mz_end"),
             selection="feature",
         )
+
+
+def test_centers_reach_vue(mock_streamlit, temp_cache_dir, points, features):
+    centroids = features.with_columns(
+        rt=(pl.col("rt_start") + pl.col("rt_end")) / 2,
+        mz=pl.col("mz_start").cast(pl.Int64),
+    )
+    plot = _set(
+        _heatmap(points, temp_cache_dir, "boxcenter"),
+        centroids,
+        centers=("rt", "mz"),
+        rectangles=False,
+    )
+
+    boxes = plot._prepare_vue_data({})["boxData"]
+
+    assert list(boxes.columns) == ["x0", "x1", "y0", "y1", "id", "cx", "cy"]
+    assert boxes["cx"].tolist() == [2.0, 22.5, 42.5]
+    assert boxes["cy"].dtype == "float64"
+    config = plot._get_component_args()["boxes"]
+    assert config["centers"] is True
+    assert config["rectangles"] is False
+
+
+def test_rectangles_by_default(mock_streamlit, temp_cache_dir, points, features):
+    plot = _set(_heatmap(points, temp_cache_dir, "boxrect"), features)
+    config = plot._get_component_args()["boxes"]
+    assert config["centers"] is False
+    assert config["rectangles"] is True
+    assert "cx" not in plot._prepare_vue_data({})["boxData"].columns
+
+
+def test_new_mode_changes_the_payload_key(
+    mock_streamlit, temp_cache_dir, points, features
+):
+    centroids = features.with_columns(rt=pl.col("rt_start"), mz=pl.col("mz_start"))
+    plot = _set(_heatmap(points, temp_cache_dir, "boxmode"), centroids)
+    boxes_only = _payload_cache_key(plot, {}, set())
+    _set(plot, centroids, centers=("rt", "mz"), rectangles=False)
+    assert _payload_cache_key(plot, {}, set()) != boxes_only
+
+
+def test_no_rectangles_needs_centers(mock_streamlit, temp_cache_dir, points, features):
+    plot = _heatmap(points, temp_cache_dir, "boxnothing")
+    with pytest.raises(ValueError):
+        _set(plot, features, rectangles=False)
