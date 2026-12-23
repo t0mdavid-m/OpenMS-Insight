@@ -10,7 +10,7 @@ import polars as pl
 from ..core.registry import register_component
 from .protein_sequence_view import ProteinSequenceView
 
-STRUCTURE_STATUSES = ("ok", "missing", "unavailable")
+STRUCTURE_STATUSES = ("ok", "loading", "missing", "unavailable")
 
 
 @register_component("protein_structure_view")
@@ -33,7 +33,9 @@ class ProteinStructureView(ProteinSequenceView):
     where it comes from (a database download, an upload) is up to the app.
     With a handler set by ``on_structure_action()``, the view has buttons to
     upload a structure file for the entry and to remove an uploaded one; the
-    app stores them.
+    app stores them. A structure that lists ``sources`` (e.g. a predicted
+    model and experimental entries of the protein) gets a selector to switch
+    between them; the handler is told which one was picked.
 
     Example:
         view = ProteinStructureView(
@@ -68,6 +70,7 @@ class ProteinStructureView(ProteinSequenceView):
         viewer_height: int = 480,
         float_precision: str = "float64",
         image_format: str | None = None,
+        svg_filename: str | None = None,
         **kwargs,
     ):
         """
@@ -105,14 +108,21 @@ class ProteinStructureView(ProteinSequenceView):
                 or 'webp'. None (default) follows
                 ``openms_insight.set_image_format()`` (default 'svg') when the
                 component is drawn. Render-time only: not part of the cache.
+            svg_filename: File name (without extension) of the image
+                download (default: the title). Render-time only: not part of
+                the cache.
             **kwargs: Additional configuration options.
         """
         self._empty_message = empty_message
+        # Render-time: the name of the image download (default: the accession)
+        self._structure_filename = svg_filename
         self._viewer_height = viewer_height
         # Structure shown with the next render (set per render, not cached)
         self._structure: dict[str, Any] | None = None
         # Handler of uploads and removals (set per render, not cached)
         self._structure_handler: Callable[[dict[str, Any]], Any] | None = None
+        # Further entries drawn on other chains (set per render, not cached)
+        self._partners: list[dict[str, Any]] = []
         super().__init__(
             cache_id=cache_id,
             data=data,
@@ -149,6 +159,7 @@ class ProteinStructureView(ProteinSequenceView):
         self._viewer_height = config.get("viewer_height", 480)
         self._structure = None
         self._structure_handler = None
+        self._partners = []
 
     def _get_vue_component_name(self) -> str:
         return "ProteinStructureView"
@@ -160,11 +171,17 @@ class ProteinStructureView(ProteinSequenceView):
         Args:
             structure: None (nothing to show yet) or a dict with ``status``:
                 'ok' with ``format`` ('pdb' or 'cif') and ``data`` (the file's
-                text), or 'missing' / 'unavailable' with a ``message`` shown in
-                its place. Optional: ``accession`` (names the PNG download),
+                text); 'loading' while the structure is being fetched, drawn as
+                a loading bar with ``message`` (what is loading) and
+                ``progress`` (0 to 1; leave it out when the size is not known
+                yet, for a bar that runs without end); or 'missing' /
+                'unavailable' with a ``message`` shown in its place. Optional: ``accession`` (names the PNG download),
                 ``label`` (source line below the viewer), ``url`` (links the
-                label), ``source`` ('upload' shows the remove button) and
-                ``upload_error`` (why the last upload was rejected).
+                label), ``source`` ('upload' shows the remove button),
+                ``upload_error`` (why the last upload was rejected),
+                ``sources`` (structures to switch between: a list of
+                {'id', 'label', 'subtitle'?}, shown as a selector when it has
+                two or more) and ``source_id`` (the id of the one shown).
 
         Returns:
             Self for method chaining.
@@ -179,20 +196,107 @@ class ProteinStructureView(ProteinSequenceView):
                 raise ValueError(
                     "a structure with status 'ok' needs format 'pdb' or 'cif'"
                 )
+            progress = structure.get("progress")
+            if (
+                status == "loading"
+                and progress is not None
+                and not (isinstance(progress, (int, float)) and 0 <= progress <= 1)
+            ):
+                raise ValueError(
+                    "a loading structure's progress must be between 0 and 1"
+                )
+            sources = structure.get("sources")
+            if sources is not None and not all(
+                isinstance(s, dict) and s.get("id") and s.get("label") for s in sources
+            ):
+                raise ValueError("every structure source needs an 'id' and a 'label'")
         self._structure = structure
         return self
+
+    def set_partners(
+        self, partners: list[dict[str, Any]] | None
+    ) -> "ProteinStructureView":
+        """
+        Further entries of the data to draw on other chains of the structure
+        with the next render, e.g. the other proteins of a complex that were
+        identified from the same spectrum.
+
+        Each partner's sequence is aligned to the chains the selected entry
+        does not take, and the chains it maps to are coloured by its own
+        fragment evidence, as the entry's chains are. Partners that match no
+        chain stay grey, like any other chain.
+
+        Args:
+            partners: None or a list of {'where': {column: value, ...},
+                'label': str}: ``where`` picks the partner's row of the data
+                (the first one matching every column; the columns must be
+                among the filter, sequence or spectrum columns), ``label``
+                names it in the hover text and legend.
+
+        Returns:
+            Self for method chaining.
+        """
+        checked: list[dict[str, Any]] = []
+        for partner in partners or []:
+            where = partner.get("where") if isinstance(partner, dict) else None
+            if not isinstance(where, dict) or not where:
+                raise ValueError("every partner needs a non-empty 'where' mapping")
+            checked.append(
+                {"where": dict(where), "label": str(partner.get("label") or "")}
+            )
+        self._partners = checked
+        return self
+
+    def _partner_row(self, where: dict[str, Any]) -> dict[str, Any] | None:
+        data = self._preprocessed_data.get("data")
+        if data is None:
+            data = self._raw_data
+        if data is None:
+            return None
+        if isinstance(data, pl.DataFrame):
+            data = data.lazy()
+        columns = data.collect_schema().names()
+        for column, value in where.items():
+            if column not in columns:
+                return None
+            if isinstance(value, float) and value.is_integer():
+                value = int(value)
+            data = data.filter(pl.col(column) == value)
+        rows = data.head(1).collect().to_dicts()
+        return rows[0] if rows else None
+
+    def _partner_payload(self) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for partner in self._partners:
+            row = self._partner_row(partner["where"])
+            if row is None:
+                continue
+            sequence_data, spectrum_data = self._row_payload(row)
+            if sequence_data is None:
+                continue
+            out.append(
+                {
+                    "label": partner["label"],
+                    "sequenceData": sequence_data,
+                    "spectrumData": spectrum_data,
+                }
+            )
+        return out
 
     def on_structure_action(
         self, handler: Callable[[dict[str, Any]], Any] | None
     ) -> "ProteinStructureView":
         """
-        Let the user upload a structure file for the entry, or remove an
-        uploaded one, from the view.
+        Let the user upload a structure file for the entry, remove an
+        uploaded one, or switch between the structure's ``sources``, from
+        the view.
 
         Args:
             handler: Called once per action with {'op': 'upload', 'accession',
-                'name', 'data'} (the file's text) or {'op': 'remove',
-                'accession'}; ``accession`` is the shown structure's. Returns
+                'name', 'data'} (the file's text), {'op': 'remove',
+                'accession'} or {'op': 'source', 'accession', 'source'} (the
+                id of the picked source); ``accession`` is the shown
+                structure's. Returns
                 True if the page should rerun to show the result (e.g. the
                 stored file, or an ``upload_error`` for ``set_structure``).
                 None: no upload or remove buttons.
@@ -207,20 +311,24 @@ class ProteinStructureView(ProteinSequenceView):
         if self._structure_handler is None or event.get("type") != "structure":
             return False
         action = {
-            k: event[k] for k in ("op", "accession", "name", "data") if k in event
+            k: event[k]
+            for k in ("op", "accession", "name", "data", "source")
+            if k in event
         }
         return bool(self._structure_handler(action))
 
     def _get_render_key(self) -> str | None:
         # The structure's text can be large: hash its identity, not the text
         structure = self._structure
-        if structure is None:
+        if structure is None and not self._partners:
             return None
-        text = structure.get("data") or ""
-        key = {
-            **{k: v for k, v in structure.items() if k != "data"},
-            "data": hashlib.md5(text.encode()).hexdigest(),
-        }
+        key: dict[str, Any] = {"partners": self._partners}
+        if structure is not None:
+            text = structure.get("data") or ""
+            key["structure"] = {
+                **{k: v for k, v in structure.items() if k != "data"},
+                "data": hashlib.md5(text.encode()).hexdigest(),
+            }
         return hashlib.md5(
             json.dumps(key, sort_keys=True, default=str).encode()
         ).hexdigest()
@@ -228,8 +336,14 @@ class ProteinStructureView(ProteinSequenceView):
     def _prepare_vue_data(self, state: dict[str, Any]) -> dict[str, Any]:
         data = super()._prepare_vue_data(state)
         data["structure"] = self._structure
+        partners = self._partner_payload()
+        data["partners"] = partners
         data["_hash"] = hashlib.md5(
-            json.dumps([data["_hash"], self._get_render_key()]).encode()
+            json.dumps(
+                [data["_hash"], self._get_render_key(), partners],
+                sort_keys=True,
+                default=str,
+            ).encode()
         ).hexdigest()
         return data
 
@@ -242,4 +356,8 @@ class ProteinStructureView(ProteinSequenceView):
                 "structureUploads": self._structure_handler is not None,
             }
         )
+        # The sequence view's default name ("sequence") does not fit a structure
+        args.pop("svgFilename", None)
+        if self._structure_filename:
+            args["svgFilename"] = self._structure_filename
         return args

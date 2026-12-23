@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OpenMS-Insight</title>
+<!--
+  What the window shows while the server starts (its first build of the caches
+  can take a while), and why it did not start. The shell calls
+  window.insightStatus and window.insightError; once the server is ready it
+  loads the server's page in this window instead.
+  The loader is the views' own (js/packages/views/src/components/common/InsightLoader.vue).
+-->
+<style>
+  :root { color-scheme: light dark; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    display: flex; align-items: center; justify-content: center;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    background: Canvas; color: CanvasText;
+  }
+  .insight-loader {
+    --insight-loader-color: #8c93a3;
+    display: flex; flex-direction: column; align-items: center; gap: 12px;
+    animation: insight-loader-in 240ms ease-out both; animation-delay: 120ms;
+  }
+  .insight-loader__spectrum {
+    display: flex; align-items: flex-end; gap: 6px; height: 56px; padding: 0 6px;
+    border-bottom: 1.5px solid color-mix(in srgb, var(--insight-loader-color) 45%, transparent);
+  }
+  .insight-loader__peak {
+    width: 5px; height: calc(var(--peak) * 100%); border-radius: 2px 2px 0 0;
+    background: linear-gradient(to top,
+      color-mix(in srgb, var(--insight-loader-color) 55%, transparent),
+      var(--insight-loader-color));
+    transform-origin: bottom;
+    animation: insight-loader-peak 1.2s ease-in-out infinite;
+  }
+  .insight-loader__label {
+    font-size: 0.85rem; letter-spacing: 0.08em; text-transform: uppercase;
+    color: rgba(128, 128, 128, 0.9);
+  }
+  .insight-loader__label::after {
+    content: ''; display: inline-block; width: 1.2em; text-align: left;
+    animation: insight-loader-dots 1.2s steps(4, end) infinite;
+  }
+  @keyframes insight-loader-peak {
+    0%, 100% { transform: scaleY(0.15); opacity: 0.45; }
+    50% { transform: scaleY(1); opacity: 1; }
+  }
+  @keyframes insight-loader-dots {
+    0% { content: ''; } 25% { content: '.'; } 50% { content: '..'; } 75% { content: '...'; }
+  }
+  @keyframes insight-loader-in { from { opacity: 0; } to { opacity: 1; } }
+  @media (prefers-reduced-motion: reduce) {
+    .insight-loader__peak { animation: none; transform: none; }
+    .insight-loader__label::after { animation: none; content: '...'; }
+  }
+
+  .error { display: none; max-width: 760px; width: calc(100% - 48px); }
+  .error h1 { font-size: 1.1rem; margin: 0 0 8px; }
+  .error p { margin: 0 0 12px; color: rgba(128, 128, 128, 0.95); }
+  .error pre {
+    margin: 0; padding: 12px; max-height: 60vh; overflow: auto;
+    font-size: 12px; line-height: 1.45; white-space: pre-wrap; word-break: break-word;
+    border-radius: 6px; background: color-mix(in srgb, CanvasText 6%, transparent);
+  }
+  body.failed .insight-loader { display: none; }
+  body.failed .error { display: block; }
+</style>
+</head>
+<body>
+<div class="insight-loader" role="status" aria-live="polite">
+  <div class="insight-loader__spectrum" aria-hidden="true"></div>
+  <div class="insight-loader__label" id="status">Starting</div>
+</div>
+<div class="error" role="alert">
+  <h1 id="error-heading">The server did not start</h1>
+  <p id="error-summary"></p>
+  <pre id="error-log"></pre>
+</div>
+<script>
+  const peaks = [0.35, 0.7, 0.45, 1, 0.6, 0.3, 0.8, 0.4, 0.55]
+  const spectrum = document.querySelector('.insight-loader__spectrum')
+  peaks.forEach((peak, i) => {
+    const span = document.createElement('span')
+    span.className = 'insight-loader__peak'
+    span.style.setProperty('--peak', peak)
+    span.style.animationDelay = `${i * 90}ms`
+    spectrum.appendChild(span)
+  })
+  window.insightStatus = (text) => {
+    document.getElementById('status').textContent = text
+  }
+  window.insightError = (heading, summary, log) => {
+    document.getElementById('error-heading').textContent = heading
+    document.getElementById('error-summary').textContent = summary
+    document.getElementById('error-log').textContent = log || ''
+    document.getElementById('error-log').hidden = !log
+    document.body.classList.add('failed')
+  }
+</script>
+</body>
+</html>

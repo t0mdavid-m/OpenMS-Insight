@@ -9,7 +9,6 @@ from typing import Any
 import polars as pl
 
 from ..core.base import BaseComponent
-from ..core.image_format import image_format_args, validate_image_format
 from ..core.registry import register_component
 from ..preprocessing.filtering import _make_cache_key
 
@@ -257,6 +256,7 @@ class ProteinSequenceView(BaseComponent):
     """
 
     _component_type: str = "protein_sequence_view"
+    _render_features = ("image_format",)
     # One row holds a whole sequence entry with its spectrum
     _parquet_row_group_size = 64
 
@@ -521,8 +521,8 @@ class ProteinSequenceView(BaseComponent):
         self._title = title
         self._annotation_title = annotation_title
         self._svg_filename = svg_filename
-        # Render-time option, kept out of the cache config (see core/image_format.py)
-        self._image_format = validate_image_format(image_format, allow_none=True)
+        # Render-time option, kept out of the cache config (see core/render_options.py)
+        self._set_render_options(image_format=image_format)
         self._accent_color = accent_color
         self._fragment_identifier = fragment_identifier
         # Render-time option, kept out of the cache config
@@ -687,8 +687,10 @@ class ProteinSequenceView(BaseComponent):
         rows = data.head(1).collect().to_dicts()
         return rows[0] if rows else None
 
-    def _prepare_vue_data(self, state: dict[str, Any]) -> dict[str, Any]:
-        row = self._selected_row(state)
+    def _row_payload(
+        self, row: dict[str, Any] | None
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        """The sequence and spectrum payload of one data row."""
         sequence_data: dict[str, Any] | None = None
         spectrum_data: dict[str, Any] | None = None
         if row is not None:
@@ -713,6 +715,10 @@ class ProteinSequenceView(BaseComponent):
                     spectrum_data["key"] = _json_safe(
                         row.get(self._spectrum_key_column)
                     )
+        return sequence_data, spectrum_data
+
+    def _prepare_vue_data(self, state: dict[str, Any]) -> dict[str, Any]:
+        sequence_data, spectrum_data = self._row_payload(self._selected_row(state))
         payload = {"sequenceData": sequence_data, "spectrumData": spectrum_data}
         proforma = self._read_app_proforma(state)
         if proforma is not None:
@@ -962,7 +968,7 @@ class ProteinSequenceView(BaseComponent):
             "settings": self._settings,
             "tag": self._tag,
             "svgFilename": self._svg_filename,
-            **image_format_args(self._image_format),
+            **self._render_option_args(),
             "accentColor": self._accent_color,
             "fragmentIdentifier": self._fragment_identifier,
             "editIdentifier": self._edit_identifier,
