@@ -26,6 +26,7 @@ from unittest.mock import Mock, patch
 import pandas as pd
 import polars as pl
 import pytest
+from view_values import from_state, selection
 
 from openms_insight import Table
 from openms_insight.core.state import StateManager
@@ -96,7 +97,7 @@ def create_vue_response(
     if vue_data_hash is not None:
         result["_vueDataHash"] = vue_data_hash
 
-    return result
+    return from_state(result)
 
 
 @pytest.fixture
@@ -1252,7 +1253,7 @@ class TestTableInitialSelection:
         captured_state = {}
 
         def capture_vue_call(**kwargs):
-            captured_state.update(kwargs.get("selection_store", {}))
+            captured_state.update(selection(kwargs))
             return create_vue_response(
                 page=1,
                 page_size=50,
@@ -1616,14 +1617,15 @@ class TestTableSelectionClearingOnInvalidFilter:
         # With no data, selection should be cleared (no first row to auto-select)
         assert state_manager.get_selection("selected_id") is None
 
-    def test_rerun_triggered_when_selection_cleared(
+    def test_cleared_selection_reaches_the_view_without_rerun(
         self, filtered_table_component, state_manager, mock_streamlit_bridge
     ):
         """
-        Clearing selection should trigger st.rerun().
+        A selection cleared by a filter change goes out in the same render.
 
-        Scenario: Selection is cleared due to filter change.
-        Expected: st.rerun() is called.
+        Scenario: Selection is cleared due to filter change made before the
+        table draws (a click elsewhere, applied before the first view).
+        Expected: the view is sent the replaced selection; no st.rerun().
         """
         session_id = state_manager.session_id
 
@@ -1645,8 +1647,12 @@ class TestTableSelectionClearingOnInvalidFilter:
 
         render_component(filtered_table_component, state_manager)
 
-        # Rerun should be called (selection changed from 50 to 100)
-        mock_streamlit_bridge["rerun"].assert_called()
+        # The selection changed from 50 to 100 before the view drew: it is
+        # sent the new one, and no view is out of date
+        assert state_manager.get_selection("selected_id") == 100
+        sent = mock_streamlit_bridge["vue_func"].call_args.kwargs
+        assert selection(sent)["selected_id"] == 100
+        mock_streamlit_bridge["rerun"].assert_not_called()
 
     def test_multiple_interactivity_columns_all_cleared(
         self, tmp_path, state_manager, mock_streamlit_bridge
@@ -1814,14 +1820,16 @@ class TestLinePlotSelectionClearing:
         # Selection should remain unchanged
         assert state_manager.get_selection("selected_peak") == 10
 
-    def test_lineplot_rerun_triggered_on_clear(
+    def test_lineplot_cleared_selection_reaches_the_view_without_rerun(
         self, lineplot_with_interactivity, state_manager, mock_streamlit_bridge
     ):
         """
-        LinePlot clearing selection should trigger st.rerun().
+        A LinePlot selection cleared by a filter change goes out in the same
+        render.
 
-        Scenario: Selection is cleared due to filter change.
-        Expected: st.rerun() is called.
+        Scenario: Selection is cleared due to a filter change made before the
+        plot draws.
+        Expected: the view is sent the cleared selection; no st.rerun().
         """
         from openms_insight.rendering.bridge import render_component
 
@@ -1843,5 +1851,8 @@ class TestLinePlotSelectionClearing:
 
         render_component(lineplot_with_interactivity, state_manager)
 
-        # Rerun should be called (selection changed from 10 to None)
-        mock_streamlit_bridge["rerun"].assert_called()
+        # The selection changed from 10 to None before the view drew
+        assert state_manager.get_selection("selected_peak") is None
+        sent = mock_streamlit_bridge["vue_func"].call_args.kwargs
+        assert selection(sent).get("selected_peak") is None
+        mock_streamlit_bridge["rerun"].assert_not_called()

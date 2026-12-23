@@ -9,6 +9,7 @@ Interactive visualization components for mass spectrometry data in Streamlit, ba
 ## Features
 
 - **Cross-component selection linking** via shared identifiers
+- **Full screen with a linked panel** on every component: from full screen, show the view at full height beside the page's other views, open linked views over it as windows, or every linked view side by side and arrange them (see [CONTRIBUTING.md](CONTRIBUTING.md#full-screen-and-the-panel-view))
 - **Memory-efficient preprocessing** via subprocess isolation
 - **Automatic disk caching** with config-based invalidation
 - **Cache reconstruction** - components can be restored from cache without re-specifying configuration
@@ -25,14 +26,24 @@ Interactive visualization components for mass spectrometry data in Streamlit, ba
 - **3D plot component** drawing points as stems (e.g. isotope peaks across charge states) or as traces (e.g. the mass traces of a feature)
 - **Protein sequence view component** with matched fragment ions, tag coverage, truncations, modifications and internal fragments, linked to a fragment table
 - **Protein structure view component** (3Dmol.js) colouring a PDB or mmCIF structure by the fragment evidence of a sequence entry, with in-view upload and removal of structure files
-- **Batched reruns** (`defer_reruns()`) so a click across many linked components costs one script rerun
+- **One script run per click**: a click is applied before any view draws, and each linked view gets its new data in that same run, so it costs no rerun. `defer_reruns()` batches the reruns still needed when a component changes the state after views above it drew (e.g. a table below them selecting its first row) into one
 - **Differential expression analysis** (`openms_insight.analysis`) - filtering, imputation, normalization, statistical testing and GO enrichment over Polars LazyFrames
 
 ## Installation
 
+For a Streamlit app:
+
 ```bash
-pip install openms-insight
+pip install "openms-insight[streamlit]"
 ```
+
+Streamlit is an optional dependency since 0.8.0. A plain
+`pip install openms-insight` installs the engine (components, caches, selection
+state) without it, for the [WebSocket server](#without-streamlit) or other hosts.
+Apps that installed `openms-insight` and relied on it to bring in Streamlit need
+the `streamlit` extra, or `streamlit` in their own requirements. Drawing a
+component without Streamlit installed raises an `ImportError` that names the
+extra.
 
 GO enrichment ([`openms_insight.analysis.enrichment`](#go-enrichment)) needs two
 additional packages:
@@ -42,7 +53,8 @@ pip install "openms-insight[analysis]"
 ```
 
 Everything else - every component, and the rest of `openms_insight.analysis` -
-works with the base install.
+works with the base install plus the extra of the host that draws it
+(`streamlit` or `server`).
 
 ## Quick Start
 
@@ -319,7 +331,7 @@ LinePlot(
 - `styling`: Color configuration dict
 - `keep_zoom`: Start with the zoom pinned (default `False`). The pin button in the plot toolbar toggles it: pinned, the zoomed x range stays when another spectrum is selected; unpinned, each new spectrum is shown in full. Double-click resets the zoom either way. `MirrorPlot` and `DeconvolvedSpectrum` have the same button and argument
 - `top_peak_labels`, `show_top_peak_labels`: The **Label top peaks** button (a number sign) in the plot toolbar shows the m/z of the most intense peaks in view, 10 by default (`top_peak_labels=0` removes the button). The labels are placed again on every zoom or pan, most intense first, leaving out any that would overlap, so zooming in labels more peaks. `show_top_peak_labels=True` starts with them shown. Peaks carrying one of your own labels keep only that label. Render-time only, like `keep_zoom`
-- `window_identifier`, `window_tolerance`: Shade an x window kept in the shared state, e.g. the m/z window of an XIC shown elsewhere on the page. The value under `window_identifier` is a centre (widened by `window_tolerance` on each side: a number of Da, default 0.01, or a string such as `"10 ppm"`, `"0.02 Da"` or `"0.5 m/z"`), `[low, high]`, or `None` for no band. The band is labelled (`1950.7319 ± 10 ppm`) and stays at least 3 px wide, so it is visible at full range. `MirrorPlot` takes the same two arguments and shades the window over both spectra. While a window is set, a **Window** button in the plot toolbar hides the band and shows it again. Render-time only
+- `window_identifier`, `window_tolerance`: Shade an x window kept in the shared state, e.g. the m/z window of an XIC shown elsewhere on the page. The value under `window_identifier` is a centre (widened by `window_tolerance` on each side: a number of Da, default 0.01, or a string such as `"10 ppm"`, `"0.02 Da"` or `"0.5 m/z"`), `[low, high]`, a stored zoom of another plot (`{"x": [low, high]}` or a heatmap's `{"xRange": [low, high]}`, whose x range is shaded), or `None` for no band. The band is labelled (`1950.7319 ± 10 ppm`) and stays at least 3 px wide, so it is visible at full range. `MirrorPlot` takes the same two arguments and shades the window over both spectra. While a window is set, a **Window** button in the plot toolbar hides the band and shows it again. Render-time only
 - `x_markers`, `x_marker_tolerance`: Labelled positions on the x axis, as `{label: x}` or a list of `{"x", "label", "color"}` dicts (`label` and `color` optional). Each marker gets a dotted guide over the plot's height in its own colour (or the one given) and its label at the top. With `x_marker_tolerance` (x units) the most intense peak within that distance of a marker is its peak: it gets a dot in the marker's colour, the label moves above it, and the hover read-out names it; a marker without a peak keeps a fainter guide. Labels that would overlap are left out, left to right, so zooming in shows more of them. A **Markers** button in the plot toolbar, shown only when the plot has markers, hides them and shows them again. Expected positions such as reporter ions or diagnostic fragments: `x_markers={"126": 126.1277, "127N": 127.1248, ...}, x_marker_tolerance=0.003`. Render-time only
 - `usi`: The Universal Spectrum Identifier of the shown spectrum (`mzspec:<collection>:<run>:<index type>:<index>[:<interpretation>]`), for a **USI** button in the plot toolbar that copies it, e.g. to look the spectrum up in a repository or cite it. Any part may be a placeholder `{identifier}`, which takes the value the shared state holds under that identifier: `usi="mzspec:PXD000561:run1:scan:{spectrum}"` follows the spectrum picked elsewhere on the page. The button shows once every placeholder has a value, and its tooltip shows the USI it copies. `MirrorPlot` takes the same argument. Render-time only
 
@@ -802,6 +814,24 @@ SeriesPlot(
 )(key="abundances", state_manager=state_manager)
 ```
 
+A line or marker plot takes two render-time overlays, outside the cache:
+
+- `x_markers`: labelled positions on the x axis, as for `LinePlot` (`{label: x}` or a list of `{"x", "label", "color"}` dicts), each a dotted guide with its label at the top; a **Markers** button hides them. A chromatogram can mark the retention time of a spectrum shown elsewhere that it does not plot, such as an MS2 spectrum.
+- `window_identifier` (with `window_tolerance`): an x range kept in the state, shaded, with a **Window** button. Besides a centre or `[low, high]` the value may be a stored zoom (`{"x": [low, high]}` or a heatmap's `{"xRange": [low, high]}`), whose x range is shaded, so the band follows another plot's zoom in the browser, without a rerun:
+
+```python
+# The retention time range the peak map (a Heatmap, zoom under "heatmap_zoom") shows
+SeriesPlot(
+    cache_id="tic",
+    data=chromatogram,  # columns: scan_id, retention_time, tic
+    x_column="retention_time",
+    y_column="tic",
+    mode="lines",
+    x_markers=[{"x": 25.31, "label": "MS2"}],
+    window_identifier="heatmap_zoom",
+)(key="tic", state_manager=state_manager)
+```
+
 ### Plot3D
 
 Interactive 3D plot. `mode="stems"` draws every point as a vertical line from the floor (e.g. x = mass, y = charge, z = intensity); `mode="lines"` joins the points sharing a `trace_column` value (e.g. x = m/z, y = retention time, z = intensity). Data is tidy, or holds equal-length list columns with all points of one entity per row, which are spread into points after filtering.
@@ -1035,7 +1065,7 @@ These choices last while the component is on the page; they are not kept in the
 state.
 
 **In a component of your own.** The pieces are not tied to these components. In
-`js-component/src`:
+`js/packages/views/src`:
 
 - `utils/plotTools.ts`: a `PlotTool` with `menu` (sections of kind `choice`,
   `toggles` or `range`) opens that menu instead of running.
@@ -1321,11 +1351,13 @@ server.run(port=8000)  # http://127.0.0.1:8000
 Each browser tab gets its own selection state, and a click in one view redraws
 the linked views directly, without rerunning a script. A complete example is
 [`examples/server_app.py`](examples/server_app.py). The engine, the components
-and their caches import and run without Streamlit installed.
+and their caches import and run without Streamlit installed, and the `server`
+extra does not install it.
 
 The views also come as a custom element, `<openms-insight-view>`, for any web
 page or framework (React, Angular, plain HTML). Build the library with
-`npm run build-lib` in `js-component` (output in `js-component/lib/`), then:
+`npm run build-lib` in `js/packages/views` (output in `js/packages/views/lib/`),
+or install it from npm as `@openms-insight/views`, then:
 
 ```html
 <link rel="stylesheet" href="lib/openms-insight-views.css">
@@ -1335,8 +1367,16 @@ page or framework (React, Angular, plain HTML). Build the library with
 ```
 
 Views with the same `server` and `session` share their selections. Vue is
-bundled. `server.run(lib_dir="js-component/lib")` also serves the library and a
+bundled. `server.run(lib_dir="js/packages/views/lib")` also serves the library and a
 page at `/elements` that shows every view this way.
+
+The same app runs as a desktop app, in a native window that starts the server
+itself: [`desktop/`](desktop/README.md) holds a Tauri shell and a script that
+packs an app into an installer for Linux, macOS or Windows.
+
+```bash
+python -m openms_insight.hosts.desktop examples/server_app.py:app  # the server the window shows
+```
 
 ## Differential Expression Analysis
 
@@ -1518,8 +1558,12 @@ For a comprehensive guide to the internal architecture, conventions, and pitfall
 
 ### Building the Vue Component
 
+The JavaScript packages live in one npm workspace under `js/`:
+`js/packages/contracts` (the view protocol) and `js/packages/views` (the Vue
+views: the Streamlit bundle in `dist/`, the custom element library in `lib/`).
+
 ```bash
-cd js-component
+cd js
 npm install
 npm run build
 ```
@@ -1528,7 +1572,7 @@ npm run build
 
 ```bash
 # Terminal 1: Vue dev server
-cd js-component
+cd js/packages/views
 npm run dev
 
 # Terminal 2: Streamlit with dev mode
@@ -1550,9 +1594,10 @@ SVC_DEBUG_HASH=true streamlit run app.py
 pip install -e ".[dev]"
 pytest tests/ -v
 
-# TypeScript type checking
-cd js-component
-npm run type-check
+# TypeScript type checking and the protocol's tests
+cd js
+npm run typecheck
+npm test
 ```
 
 ### Linting and Formatting
@@ -1563,7 +1608,7 @@ ruff check .
 ruff format .
 
 # JavaScript/TypeScript
-cd js-component
+cd js/packages/views
 npm run lint
 npm run format
 ```
