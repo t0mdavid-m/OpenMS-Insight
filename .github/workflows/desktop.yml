@@ -127,3 +127,5 @@ jobs:
             desktop/src-tauri/target/release/bundle/*/*.msi
             desktop/src-tauri/target/release/bundle/*/*.exe
           if-no-files-found: error
+          # Nothing else reads the installers; a week is enough to try a PR's.
+          retention-days: 7
