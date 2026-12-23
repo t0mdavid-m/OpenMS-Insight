@@ -3,7 +3,8 @@
  * component's `window_identifier` (for example the m/z window of an XIC).
  *
  * The stored value is a centre, widened by the tolerance on each side, a
- * `[low, high]` pair, or nothing for no band.
+ * `[low, high]` pair, a stored zoom (`{x: [low, high]}` or a heatmap's
+ * `{xRange: [low, high]}`, whose x range is shaded), or nothing for no band.
  */
 
 import type Plotly from "plotly.js-dist-min";
@@ -22,6 +23,14 @@ export function windowRange(
     const half =
       unit === "ppm" ? (Math.abs(value) * tolerance) / 1e6 : tolerance;
     return half > 0 ? [value - half, value + half] : undefined;
+  }
+  // A stored zoom of another plot: its x range (a heatmap keeps [-1, -1]
+  // while it shows its full extent, which is no band)
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const zoom = value as Record<string, unknown>;
+    const x = zoom.x ?? zoom.xRange;
+    if (Array.isArray(x) && x.length === 2 && x[0] === -1 && x[1] === -1) return undefined;
+    return windowRange(x, tolerance, unit);
   }
   if (Array.isArray(value) && value.length === 2) {
     const [a, b] = value.map(Number);
