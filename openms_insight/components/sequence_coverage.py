@@ -8,7 +8,6 @@ from typing import Any
 import polars as pl
 
 from ..core.base import BaseComponent
-from ..core.image_format import image_format_args, validate_image_format
 from ..core.registry import register_component
 
 # Fixed count bins shared by every track (upper bound, label, colour): a
@@ -154,6 +153,8 @@ class SequenceCoverage(BaseComponent):
         coverage(key="coverage", state_manager=state_manager)
     """
 
+    _render_features = ("image_format",)
+
     _component_type: str = "sequence_coverage"
     #: The cog menu holds the app's ``toolbar_settings`` too.
     _supports_settings: bool = True
@@ -187,6 +188,7 @@ class SequenceCoverage(BaseComponent):
         modification_color: str = MODIFICATION_COLOR,
         notes: list[str] | None = None,
         empty_message: str = "Nothing matched to this sequence.",
+        svg_filename: str | None = None,
         image_format: str | None = None,
         **kwargs,
     ):
@@ -232,6 +234,9 @@ class SequenceCoverage(BaseComponent):
             modification_color: Colour of the modification dots.
             notes: Lines of explanation below the legend.
             empty_message: Shown when no match is left after filtering.
+            svg_filename: File name (without extension) of the image download
+                (default: the reference's name, then the title); the extension
+                follows the image format. Render-time only.
             image_format: Format of the image download: 'svg', 'png', 'jpeg'
                 or 'webp'. None (default) follows
                 ``openms_insight.set_image_format()``. Render-time only.
@@ -260,7 +265,9 @@ class SequenceCoverage(BaseComponent):
         self._modification_color = modification_color
         self._notes = list(notes or [])
         self._empty_message = empty_message
-        self._image_format = validate_image_format(image_format, allow_none=True)
+        # Render-time options, kept out of the cache config (see core/render_options.py)
+        self._svg_filename = svg_filename
+        self._set_render_options(image_format=image_format)
         # Reference given for one render (not cached)
         self._render_reference: list[str] | None = None
         self._render_reference_name: str | None = None
@@ -554,7 +561,9 @@ class SequenceCoverage(BaseComponent):
             "interactivity": self._interactivity or {},
             "hasCounts": self._count_column is not None,
         }
-        args.update(image_format_args(self._image_format))
+        if self._svg_filename:
+            args["svgFilename"] = self._svg_filename
+        args.update(self._render_option_args())
         return args
 
     def __call__(

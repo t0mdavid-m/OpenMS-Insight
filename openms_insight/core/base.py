@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Optional
 import polars as pl
 
 from .cache import CacheMissError, atomic_write, cache_lock, get_cache_dir
+from .render_options import RenderOptions
 from .settings import validate_settings
 from .stepper import (
     first_step,
@@ -34,7 +35,7 @@ CACHE_VERSION = 3
 DEFAULT_COMPONENT_HEIGHT = 400
 
 
-class BaseComponent(ABC):
+class BaseComponent(RenderOptions, ABC):
     """
     Abstract base class for all visualization components.
 
@@ -145,6 +146,8 @@ class BaseComponent(ABC):
                 ``toolbar_settings`` (see core/settings.py) puts a gear menu in
                 the plot toolbar whose values go to selection identifiers
         """
+        # A shared render option (measure, keep_zoom, ...) this view lacks
+        self._warn_unsupported_render_options(kwargs)
         stepper = kwargs.pop("stepper", None)
         self._help: str | None = kwargs.pop("help", None) or None
         toolbar_settings = kwargs.pop("toolbar_settings", None)
