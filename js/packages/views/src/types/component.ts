@@ -246,6 +246,7 @@ export interface LinePlotComponentArgs
   highlightColumn?: string // Column name for highlight mask (boolean)
   annotationColumn?: string // Column name for annotation text
   height?: number // Component height in pixels
+  relativeIntensity?: boolean // Start with intensities as % of the highest peak (Relative button)
 }
 
 export interface LinePlotStyling {

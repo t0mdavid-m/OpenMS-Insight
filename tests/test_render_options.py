@@ -36,6 +36,7 @@ VALUES = {
     "measure_residues": ({"X": 100.0}, None),
     "zoom_identifier": ("zoom@view", "zoomIdentifier"),
     "keep_zoom": (True, "keepZoom"),
+    "relative_intensity": (True, "relativeIntensity"),
     "peak_labels": (False, "peakLabels"),
     "top_peak_labels": (5, "topPeakLabels"),
     "show_top_peak_labels": (True, "showTopPeakLabels"),

@@ -42,6 +42,7 @@ from .mz_window import (
     validate_window_tolerance,
 )
 from .peak_labels import peak_label_args, validate_peak_labels
+from .relative_intensity import relative_intensity_args, validate_relative_intensity
 from .top_peak_labels import (
     top_peak_label_args,
     validate_show_top_peak_labels,
@@ -91,6 +92,11 @@ RENDER_FEATURES: dict[str, RenderFeature] = {
     ),
     # "Pin zoom" button of the spectrum views (core/keep_zoom.py)
     "keep_zoom": RenderFeature({"keep_zoom": validate_keep_zoom}, keep_zoom_args),
+    # "Relative" button of the spectrum views (core/relative_intensity.py)
+    "relative_intensity": RenderFeature(
+        {"relative_intensity": validate_relative_intensity},
+        relative_intensity_args,
+    ),
     # Your own labels on peaks (core/peak_labels.py)
     "peak_labels": RenderFeature(
         {"peak_labels": validate_peak_labels}, peak_label_args
