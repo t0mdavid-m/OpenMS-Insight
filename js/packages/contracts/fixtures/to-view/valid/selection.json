@@ -1,0 +1,10 @@
+{
+  "type": "selection",
+  "selection": {
+    "session": "s-1",
+    "revision": 3,
+    "values": {
+      "spectrum": 5
+    }
+  }
+}

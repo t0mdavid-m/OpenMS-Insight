@@ -23,6 +23,7 @@ from ..core.multi_select import (
     selection_values,
 )
 from ..core.registry import register_component
+from ..core.session import get_session_store
 from ..preprocessing.filtering import compute_dataframe_hash
 
 # A spreadsheet reads a cell starting with one of these as a formula, so a value
@@ -1195,13 +1196,11 @@ class Table(BaseComponent):
         if self._interactivity and self._pagination:
             import json
 
-            import streamlit as st
+            session = get_session_store()
 
             # Initialize tracking dicts (per-component storage)
-            if _LAST_SELECTION_KEY not in st.session_state:
-                st.session_state[_LAST_SELECTION_KEY] = {}
-            if _LAST_SORT_FILTER_KEY not in st.session_state:
-                st.session_state[_LAST_SORT_FILTER_KEY] = {}
+            session.setdefault(_LAST_SELECTION_KEY, {})
+            session.setdefault(_LAST_SORT_FILTER_KEY, {})
 
             # The table's own pagination slot, not its cache id: an app that
             # rebuilds the cache when the data grows (a live view) gives each
@@ -1210,12 +1209,8 @@ class Table(BaseComponent):
             component_key = self._pagination_identifier
 
             # Get PREVIOUS states (from last render)
-            last_selections = st.session_state[_LAST_SELECTION_KEY].get(
-                component_key, {}
-            )
-            last_sort_filter = st.session_state[_LAST_SORT_FILTER_KEY].get(
-                component_key, {}
-            )
+            last_selections = session[_LAST_SELECTION_KEY].get(component_key, {})
+            last_sort_filter = session[_LAST_SORT_FILTER_KEY].get(component_key, {})
 
             # Build CURRENT selection state
             current_selections = {}
@@ -1242,8 +1237,8 @@ class Table(BaseComponent):
 
             # CRITICAL: Update tracking state AFTER detecting changes
             # This prevents infinite loops: next render will see no change
-            st.session_state[_LAST_SELECTION_KEY][component_key] = current_selections
-            st.session_state[_LAST_SORT_FILTER_KEY][component_key] = current_sort_filter
+            session[_LAST_SELECTION_KEY][component_key] = current_selections
+            session[_LAST_SORT_FILTER_KEY][component_key] = current_sort_filter
 
             # DECIDE whether to navigate
             # - Don't override go_to navigation (user explicitly requested a row)
@@ -1499,9 +1494,8 @@ class Table(BaseComponent):
         and the rows around it stay as they were. Without a selection, or once
         the user moves the view, pages start at multiples of the page size.
         """
-        import streamlit as st
 
-        anchors = st.session_state.setdefault(_LAST_ANCHOR_KEY, {})
+        anchors = get_session_store().setdefault(_LAST_ANCHOR_KEY, {})
         key = self._pagination_identifier
         column, value = self._anchor_selection(state)
         if column is not None and self._is_auto_selection(state):
@@ -1546,7 +1540,6 @@ class Table(BaseComponent):
         nothing to keep: no such row, it is gone, or the picked row is not
         among the rows it starts.
         """
-        import streamlit as st
 
         view_top = pagination_state.get("view_top")
         selected_column, selected = self._anchor_selection(state)
@@ -1554,7 +1547,7 @@ class Table(BaseComponent):
             return None
         # A click names its rows once: a later selection made elsewhere does
         # not go back to them
-        used = st.session_state.setdefault(_USED_VIEW_KEY, {})
+        used = get_session_store().setdefault(_USED_VIEW_KEY, {})
         if "at" in view_top:
             if used.get(self._pagination_identifier) == view_top["at"]:
                 return None
@@ -1583,9 +1576,7 @@ class Table(BaseComponent):
     def _remember_auto_selection(self, selection: dict[str, Any]) -> None:
         """Note the row selected on first load, which does not hold the view."""
         try:
-            import streamlit as st
-
-            autos = st.session_state.setdefault(_AUTO_SELECTION_KEY, {})
+            autos = get_session_store().setdefault(_AUTO_SELECTION_KEY, {})
             autos[self._pagination_identifier] = dict(selection)
         except Exception:
             pass
@@ -1596,9 +1587,8 @@ class Table(BaseComponent):
         The first other selection forgets it, so picking that row again later
         holds the view like any row the user picks.
         """
-        import streamlit as st
 
-        autos = st.session_state.get(_AUTO_SELECTION_KEY, {})
+        autos = get_session_store().get(_AUTO_SELECTION_KEY, {})
         auto = autos.get(self._pagination_identifier)
         if auto is None:
             return False
