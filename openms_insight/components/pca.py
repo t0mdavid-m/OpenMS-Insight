@@ -6,13 +6,8 @@ import numpy as np
 import polars as pl
 
 from ..core.base import BaseComponent
-from ..core.image_format import image_format_args, validate_image_format
-from ..core.measure import (
-    measure_args,
-    validate_measure,
-)
+from ..core.multi_select import normalize_multi_select
 from ..core.registry import register_component
-from ..core.zoom import validate_zoom_identifier, zoom_args
 
 
 @register_component("pca")
@@ -47,6 +42,7 @@ class PCAPlot(BaseComponent):
     _supports_stepper = True
 
     _component_type: str = "pca"
+    _render_features = ("measure", "image_format", "zoom_identifier")
 
     def __init__(
         self,
@@ -72,6 +68,8 @@ class PCAPlot(BaseComponent):
         show_ellipses: bool = True,
         measure: bool = True,
         image_format: str | None = None,
+        svg_filename: str | None = None,
+        multi_select: dict[str, str] | None = None,
         zoom_identifier: str | None = None,
         **kwargs,
     ):
@@ -110,6 +108,13 @@ class PCAPlot(BaseComponent):
                 selection is present in state.
             interactivity: Mapping of identifier names to column names (of
                 the computed PCA table) for clicks.
+            multi_select: Mapping of an identifier name to a column of the
+                computed PCA table (e.g. ``{"samples": "sample_id"}``) for
+                selecting several samples at once with a box or lasso drag
+                (Shift adds). The identifier holds the sorted distinct values
+                of the column over the selected samples, or None; selected
+                samples are ringed, whichever component chose them.
+                Render-time only: not part of the cache.
             cache_path: Base path for cache storage. Default "." (current dir).
             regenerate_cache: If True, regenerate cache even if valid cache exists.
             title: Plot title displayed above the plot.
@@ -134,6 +139,9 @@ class PCAPlot(BaseComponent):
                 or 'webp'. None (default) follows
                 ``openms_insight.set_image_format()`` (default 'svg') when the
                 component is drawn. Render-time only: not part of the cache.
+            svg_filename: File name (without extension) of the image
+                download (default: the title). Render-time only: not part of
+                the cache.
             zoom_identifier: State identifier the plot keeps its zoom under,
                 ``{"x": [lo, hi], "y": [lo, hi]}`` (default None: the zoom stays
                 in the browser). The plot reports its ranges there after a zoom
@@ -163,14 +171,16 @@ class PCAPlot(BaseComponent):
         self._current_pc_x = pc_x
         self._current_pc_y = pc_y
 
-        # Render-time options, kept out of the cache config (see core/measure.py)
-        self._measure = validate_measure(measure)
-
-        # Render-time option, kept out of the cache config (see core/image_format.py)
-        self._image_format = validate_image_format(image_format, allow_none=True)
-
-        # Render-time option, kept out of the cache config (see core/zoom.py)
-        self._zoom_identifier = validate_zoom_identifier(zoom_identifier)
+        # Render-time options, kept out of the cache config (see core/render_options.py)
+        # Render-time: the name of the image download (see core/image_format.py)
+        self._svg_filename = svg_filename
+        # Render-time: the PCA table is sent whole, so any of its columns works
+        self._multi_select = normalize_multi_select(multi_select)
+        self._set_render_options(
+            measure=measure,
+            image_format=image_format,
+            zoom_identifier=zoom_identifier,
+        )
 
         super().__init__(
             cache_id=cache_id,
@@ -196,6 +206,15 @@ class PCAPlot(BaseComponent):
             show_ellipses=show_ellipses,
             **kwargs,
         )
+        scores = self._preprocessed_data["pcaData"]
+        columns = set(scores.collect_schema().names())
+        for identifier, column in self._multi_select.items():
+            if column not in columns:
+                raise ValueError(
+                    f"multi_select column '{column}' for identifier "
+                    f"'{identifier}' not found in computed PCA data. "
+                    f"Available columns: {sorted(columns)}"
+                )
 
     def _validate_mappings(self) -> None:
         """Validate metadata presence; column-level checks happen after PCA runs.
@@ -433,11 +452,13 @@ class PCAPlot(BaseComponent):
             "showEllipses": self._show_ellipses,
             "interactivity": self._interactivity or {},
         }
+        if self._multi_select:
+            args["multiSelect"] = self._multi_select
         if self._title:
             args["title"] = self._title
-        args.update(measure_args(self._measure))
-        args.update(image_format_args(self._image_format))
-        args.update(zoom_args(self._zoom_identifier))
+        if self._svg_filename:
+            args["svgFilename"] = self._svg_filename
+        args.update(self._render_option_args())
         return args
 
     def __call__(
@@ -447,6 +468,7 @@ class PCAPlot(BaseComponent):
         height: int | None = None,
         pc_x: int | None = None,
         pc_y: int | None = None,
+        help: str | None = None,
     ) -> Any:
         """
         Render the PCA plot component.
@@ -463,6 +485,8 @@ class PCAPlot(BaseComponent):
         Returns:
             Component result for Streamlit rendering.
         """
+        if help is not None:
+            self._help = help or None
         if pc_x is not None:
             self._current_pc_x = pc_x
         if pc_y is not None:

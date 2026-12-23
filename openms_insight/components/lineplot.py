@@ -5,35 +5,11 @@ from typing import TYPE_CHECKING, Any, Optional
 import polars as pl
 
 from ..core.base import BaseComponent
-from ..core.image_format import image_format_args, validate_image_format
-from ..core.keep_zoom import keep_zoom_args, validate_keep_zoom
-from ..core.measure import (
-    DEFAULT_MEASURE_TOLERANCE,
-    measure_args,
-    validate_measure,
-    validate_measure_residues,
-    validate_measure_tolerance,
-)
+from ..core.measure import DEFAULT_MEASURE_TOLERANCE
 from ..core.mz_window import (
     DEFAULT_WINDOW_TOLERANCE,
-    mz_window_args,
-    validate_window_identifier,
-    validate_window_tolerance,
 )
-from ..core.peak_labels import peak_label_args, validate_peak_labels
 from ..core.registry import register_component
-from ..core.top_peak_labels import (
-    top_peak_label_args,
-    validate_show_top_peak_labels,
-    validate_top_peak_labels,
-)
-from ..core.usi import usi_args, validate_usi
-from ..core.x_markers import (
-    validate_x_marker_tolerance,
-    validate_x_markers,
-    x_marker_args,
-)
-from ..core.zoom import validate_zoom_identifier, zoom_args
 from ..preprocessing.filtering import filter_and_collect_cached
 
 if TYPE_CHECKING:
@@ -72,6 +48,18 @@ class LinePlot(BaseComponent):
 
     _component_type: str = "lineplot"
     _supports_stepper = True
+    _render_features = (
+        "measure",
+        "measure_residues",
+        "peak_labels",
+        "image_format",
+        "keep_zoom",
+        "top_peak_labels",
+        "x_markers",
+        "zoom_identifier",
+        "mz_window",
+        "usi",
+    )
 
     def __init__(
         self,
@@ -97,6 +85,7 @@ class LinePlot(BaseComponent):
         measure_residues: dict[str, float] | None = None,
         peak_labels: bool = True,
         image_format: str | None = None,
+        svg_filename: str | None = None,
         keep_zoom: bool = False,
         top_peak_labels: int = 10,
         show_top_peak_labels: bool = False,
@@ -171,6 +160,9 @@ class LinePlot(BaseComponent):
                 or 'webp'. None (default) follows
                 ``openms_insight.set_image_format()`` (default 'svg') when the
                 component is drawn. Render-time only: not part of the cache.
+            svg_filename: File name (without extension) of the image
+                download (default: the title). Render-time only: not part of
+                the cache.
             keep_zoom: Start with the zoom pinned (default False). The pin
                 button in the mode bar keeps the zoomed x range when the plot
                 gets new data, e.g. when another spectrum is selected; unpinned,
@@ -229,34 +221,25 @@ class LinePlot(BaseComponent):
         self._dynamic_annotations: dict[str, Any] | None = None
         self._dynamic_title: str | None = None
 
-        # Render-time options, kept out of the cache config (see core/measure.py)
-        self._measure = validate_measure(measure)
-        self._measure_tolerance = validate_measure_tolerance(measure_tolerance)
-        self._measure_residues = validate_measure_residues(measure_residues)
-        self._peak_labels = validate_peak_labels(peak_labels)
-
-        # Render-time option, kept out of the cache config (see core/image_format.py)
-        self._image_format = validate_image_format(image_format, allow_none=True)
-
-        # Render-time option, kept out of the cache config (see core/keep_zoom.py)
-        self._keep_zoom = validate_keep_zoom(keep_zoom)
-
-        # Render-time options, kept out of the cache config (see core/top_peak_labels.py)
-        self._top_peak_labels = validate_top_peak_labels(top_peak_labels)
-        self._show_top_peak_labels = validate_show_top_peak_labels(show_top_peak_labels)
-
-        # Render-time options, kept out of the cache config (see core/x_markers.py)
-        self._x_markers = validate_x_markers(x_markers)
-        self._x_marker_tolerance = validate_x_marker_tolerance(x_marker_tolerance)
-        # Render-time option, kept out of the cache config (see core/zoom.py)
-        self._zoom_identifier = validate_zoom_identifier(zoom_identifier)
-
-        # Render-time options, kept out of the cache config (see core/mz_window.py)
-        self._window_identifier = validate_window_identifier(window_identifier)
-        self._window_tolerance = validate_window_tolerance(window_tolerance)
-
-        # Render-time option, kept out of the cache config (see core/usi.py)
-        self._usi = validate_usi(usi)
+        # Render-time options, kept out of the cache config (see core/render_options.py)
+        # Render-time: the name of the image download (see core/image_format.py)
+        self._svg_filename = svg_filename
+        self._set_render_options(
+            measure=measure,
+            measure_tolerance=measure_tolerance,
+            measure_residues=measure_residues,
+            peak_labels=peak_labels,
+            image_format=image_format,
+            keep_zoom=keep_zoom,
+            top_peak_labels=top_peak_labels,
+            show_top_peak_labels=show_top_peak_labels,
+            x_markers=x_markers,
+            x_marker_tolerance=x_marker_tolerance,
+            zoom_identifier=zoom_identifier,
+            window_identifier=window_identifier,
+            window_tolerance=window_tolerance,
+            usi=usi,
+        )
 
         super().__init__(
             cache_id=cache_id,
@@ -560,19 +543,9 @@ class LinePlot(BaseComponent):
         # Add any extra config options
         args.update(self._config)
 
-        args.update(
-            measure_args(self._measure, self._measure_tolerance, self._measure_residues)
-        )
-        args.update(peak_label_args(self._peak_labels))
-        args.update(image_format_args(self._image_format))
-        args.update(zoom_args(self._zoom_identifier))
-        args.update(mz_window_args(self._window_identifier, self._window_tolerance))
-        args.update(keep_zoom_args(self._keep_zoom))
-        args.update(
-            top_peak_label_args(self._top_peak_labels, self._show_top_peak_labels)
-        )
-        args.update(x_marker_args(self._x_markers, self._x_marker_tolerance))
-        args.update(usi_args(self._usi))
+        if self._svg_filename:
+            args["svgFilename"] = self._svg_filename
+        args.update(self._render_option_args())
         return args
 
     def with_styling(
@@ -903,6 +876,7 @@ class LinePlot(BaseComponent):
         state_manager: Optional["StateManager"] = None,
         height: int | None = None,
         sequence_view_key: str | None = None,
+        help: str | None = None,
     ) -> Any:
         """
         Render the component in Streamlit.
@@ -919,6 +893,8 @@ class LinePlot(BaseComponent):
         Returns:
             The value returned by the Vue component (usually selection state)
         """
+        if help is not None:
+            self._help = help or None
         from ..core.state import get_default_state_manager
         from ..rendering.bridge import get_component_annotations, render_component
 

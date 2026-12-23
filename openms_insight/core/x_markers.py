@@ -1,4 +1,7 @@
-"""Labelled x markers of LinePlot: ``x_markers`` and ``x_marker_tolerance``.
+"""Labelled x markers of the stick spectra: ``x_markers`` and ``x_marker_tolerance``.
+
+LinePlot, MirrorPlot and DeconvolvedSpectrum take them (see
+core/render_options.py).
 
 ``x_markers`` gives positions on the x axis to mark, as ``{label: x}`` or as a
 list of ``{"x", "label", "color"}`` dicts (``label`` and ``color`` optional).

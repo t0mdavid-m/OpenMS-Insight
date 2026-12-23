@@ -9,11 +9,40 @@ import os
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
-import pandas as pd
 import polars as pl
-import streamlit as st
 
+from ..core.session import STREAMLIT_MISSING
+
+try:
+    import streamlit as st
+except ImportError as e:  # the streamlit extra is not installed
+    raise ImportError(STREAMLIT_MISSING) from e
+
+from ..contracts import ProtocolError, validate_to_engine, validate_to_view
+
+# Annotations live in core.annotations, for any host; kept importable from here
+from ..core.annotations import (  # noqa: F401
+    _ANNOTATION_READERS_KEY,
+    _COMPONENT_ANNOTATIONS_KEY,
+    _store_component_annotations,
+    clear_component_annotations,
+    decode_annotations,
+)
+from ..core.annotations import (
+    get_component_annotations as _core_get_component_annotations,
+)
+from ..core.messages import keep, selection_state, view_args, view_data
 from ..core.multi_select import match_selection
+from ..core.panel import panel_args
+from ..core.payload import (
+    DELTA_MIN_ROWS,
+    DELTA_VERSIONS,
+    as_delta,
+    hash_data,
+    row_hashes,
+    row_sources,
+    source_runs,
+)
 
 # Configure debug logging for hash tracking
 _DEBUG_HASH_TRACKING = os.environ.get("SVC_DEBUG_HASH", "").lower() == "true"
@@ -64,33 +93,34 @@ if TYPE_CHECKING:
 # Cache the Vue component function
 _vue_component_func = None
 
-# Session state key for Vue's echoed hash (what Vue currently has)
-# Used for bidirectional hash confirmation - we only send data when
-# Vue's echoed hash doesn't match the current data hash
-_VUE_ECHOED_HASH_KEY = "_svc_vue_echoed_hashes"
-
 # Session state key for the data hash last sent to each component. Data the
 # component already has is not sent again (see _render_component).
 _SENT_HASH_KEY = "_svc_sent_hashes"
 # The hashes recorded in _SENT_HASH_KEY during the current script run: (run, {key:
 # hash before the run})
 _RUN_SENT_KEY = "_svc_run_sent_hashes"
-# Per component: the last data request from Vue that was acted on
-_HANDLED_REQUESTS_KEY = "_svc_handled_data_requests"
+# Per component: the ``seq`` of the last value from the view whose messages were
+# applied. Streamlit returns a component's last value on every run; a value is
+# applied once.
+_HANDLED_VALUES_KEY = "_svc_handled_values"
+# Per component: the ``seq`` of the last value whose select messages were
+# applied (the first view drawn in a run applies them for every view, see
+# _begin_run)
+_APPLIED_SELECTS_KEY = "_svc_applied_selects"
 # Per component: the scope (see Table.auto_selection_scope) its first row was
 # last selected in, or selected by the user in
 _AUTO_SELECTION_SCOPE_KEY = "_svc_auto_selection_scopes"
-# Per component rendered inside defer_reruns(): its StateManager's session key
-# and the last value from Vue that was applied (see defer_reruns)
+# Per component drawn: its StateManager's session key, so that what its view
+# sent is applied before any view of the next run draws (see _begin_run)
 _DEFERRED_COMPONENTS_KEY = "_svc_deferred_components"
+# The views drawn in the current script run: (run, {key: (session key of the
+# StateManager, state the view was sent)}). A run reruns only when one of them
+# was sent a state that changed since (see _stale_views).
+_RUN_VIEWS_KEY = "_svc_run_views"
 
 # Session state key for per-component data cache
 # Each component stores exactly one entry (current filter state)
 _COMPONENT_DATA_CACHE_KEY = "_svc_component_data_cache"
-
-# Session state key for component annotations (from Vue)
-# Stores annotation dataframes returned by components like SequenceView
-_COMPONENT_ANNOTATIONS_KEY = "_svc_component_annotations"
 
 # Session state key for batch resend flag
 # When any component requests data (e.g., after page navigation), we clear
@@ -102,13 +132,14 @@ _BATCH_RESEND_KEY = "_svc_batch_resend"
 # row hashes. A later payload of that component only sends the rows Vue does not
 # hold yet (see _as_delta).
 _HELD_TABLES_KEY = "_svc_held_tables"
-# A table is sent as a delta only from this many rows, and only while at most
-# this share of its rows are new: below, the full table is barely larger.
-_DELTA_MIN_ROWS = 1000
-_DELTA_MAX_NEW_FRACTION = 0.5
-# Versions of a delta table kept to build deltas on, here and in Vue
-# (streamlit-data.ts, HELD_VERSIONS)
-_DELTA_VERSIONS = 4
+# How deltas are made, and the hash of a payload: core.payload, shared with the
+# server host. Kept under these names for the bridge's tests.
+_DELTA_MIN_ROWS = DELTA_MIN_ROWS
+_DELTA_VERSIONS = DELTA_VERSIONS
+_hash_data = hash_data
+_row_hashes = row_hashes
+_row_sources = row_sources
+_source_runs = source_runs
 
 
 # Payload entries that ask Vue to act (not part of the data hash): a payload that
@@ -128,6 +159,11 @@ _CACHE_GENERATION_KEY = "__cache_generation__"
 
 # Session key: per component key, the nonce of the last view action applied
 _HANDLED_EVENTS_KEY = "_svc_handled_events"
+
+# The height each component's frame last had, per Streamlit key: a component
+# drawn again (another view, a rerun after a page switch) reserves that space
+# until its view has loaded, so the page below it does not jump
+_FRAME_HEIGHTS_KEY = "_svc_frame_heights"
 
 # Key under which data a component is given per render is folded in (see
 # BaseComponent._get_render_key).
@@ -191,55 +227,6 @@ def clear_component_cache() -> None:
     """
     if _COMPONENT_DATA_CACHE_KEY in st.session_state:
         st.session_state[_COMPONENT_DATA_CACHE_KEY].clear()
-
-
-def _store_component_annotations(
-    component_key: str, annotations: dict[str, Any]
-) -> None:
-    """
-    Store annotations returned by a Vue component.
-
-    Args:
-        component_key: Unique key for the component
-        annotations: Dict with annotation arrays (e.g., peak_id, highlight_color, annotation)
-    """
-    if _COMPONENT_ANNOTATIONS_KEY not in st.session_state:
-        st.session_state[_COMPONENT_ANNOTATIONS_KEY] = {}
-    st.session_state[_COMPONENT_ANNOTATIONS_KEY][component_key] = annotations
-
-
-def get_component_annotations(component_key: str | None) -> pl.DataFrame | None:
-    """
-    Get annotations stored by a Vue component.
-
-    Args:
-        component_key: Unique key for the component
-
-    Returns:
-        Polars DataFrame with annotations, or None if not available
-    """
-    if component_key is None:
-        return None
-
-    if _COMPONENT_ANNOTATIONS_KEY not in st.session_state:
-        return None
-
-    annotations = st.session_state[_COMPONENT_ANNOTATIONS_KEY].get(component_key)
-    if annotations is None:
-        return None
-
-    # Convert to DataFrame
-    try:
-        # annotations should be a dict with arrays: {peak_id: [...], highlight_color: [...], annotation: [...]}
-        return pl.DataFrame(annotations)
-    except Exception:
-        return None
-
-
-def clear_component_annotations() -> None:
-    """Clear all component annotations."""
-    if _COMPONENT_ANNOTATIONS_KEY in st.session_state:
-        st.session_state[_COMPONENT_ANNOTATIONS_KEY].clear()
 
 
 # Attributes under which components store per-render annotations. LinePlot keeps a
@@ -559,20 +546,17 @@ def _prefetch(
     state: dict[str, Any],
 ) -> tuple[dict[str, Any], str, bool] | None:
     """
-    Data for the current state when no payload is cached for it, inside
-    defer_reruns() only (else None).
+    Data for the current state when no payload is cached for it.
 
     Rendered one after another, a component that sees a selection made earlier in
-    the same run has no payload cached for it. Outside defer_reruns() it reruns
-    the script at once and sends the data then. Inside, the rerun only comes at
-    the end, so the data is computed now and sent in this run.
+    the same run (a click, applied before the first view drew) has no payload
+    cached for it. Its data is computed now and sent in this run, instead of in
+    a rerun of its own.
 
     Returns (payload, hash, whether the state changed), or None when the data
     cannot be sent yet: a filter has no value, or preparing the data changed the
     state it depends on (e.g. table navigation).
     """
-    if _deferred_rerun.get() is None:
-        return None
     filters = getattr(component, "_filters", None) or {}
     filter_defaults = getattr(component, "_filter_defaults", None) or {}
     if any(
@@ -640,6 +624,16 @@ def _validate_interactivity_selections(
         return False
 
     filter_groups = _get_validation_filter_groups(component)
+    if not any(filters for filters, _defaults in filter_groups) and not callable(
+        getattr(type(component), "_apply_validation_filters", None)
+    ):
+        # Nothing filters this component's rows, so they are the same in every
+        # run: a selection missing from them was made in another component that
+        # shows other rows (a scan table of every spectrum beside a chromatogram
+        # of the MS1 spectra). Clearing it would undo that click, and with a
+        # table that selects its first row whenever nothing is selected, the two
+        # would take the selection from each other on every run.
+        return False
 
     # Get the preprocessed data
     preprocessed = getattr(component, "_preprocessed_data", None)
@@ -762,120 +756,31 @@ _deferred_rerun: contextvars.ContextVar[list[bool] | None] = contextvars.Context
 )
 
 
-def _row_hashes(df: pd.DataFrame) -> Any:
-    """One 64-bit hash per row of `df`, over its values (not its index)."""
-    return pd.util.hash_pandas_object(df, index=False).to_numpy()
-
-
-def _row_sources(old: Any, new: Any) -> tuple[Any, Any]:
-    """Where each row of a new table comes from, by row hashes.
-
-    Returns (sources, is_new): sources[i] is the index of the old row equal to new
-    row i, or -(j + 1) for the j-th new row that the old table does not have.
-    """
-    import numpy as np
-
-    unique, first = np.unique(old, return_index=True)
-    position = np.clip(np.searchsorted(unique, new), 0, max(len(unique) - 1, 0))
-    found = unique[position] == new if len(unique) else np.zeros(len(new), dtype=bool)
-    is_new = ~found
-    sources = np.where(
-        found,
-        first[position] if len(unique) else 0,
-        -np.cumsum(is_new),
-    ).astype("int32")
-    return sources, is_new
-
-
-def _source_runs(sources: Any) -> pd.DataFrame:
-    """`sources` (see _row_sources) as runs: ``s``, the first source, ``n`` rows.
-
-    A run of held rows counts up from s (s, s+1, ...), a run of new rows counts
-    down (s, s-1, ...: new rows j, j+1, ...). An unchanged table is one run.
-    """
-    import numpy as np
-
-    if len(sources) == 0:
-        return pd.DataFrame({"s": np.array([], "int32"), "n": np.array([], "int32")})
-    held = sources >= 0
-    step = np.where(held[1:], 1, -1)
-    continues = (held[1:] == held[:-1]) & (sources[1:] - sources[:-1] == step)
-    starts = np.flatnonzero(np.concatenate(([True], ~continues)))
-    lengths = np.diff(np.append(starts, len(sources)))
-    return pd.DataFrame(
-        {"s": sources[starts].astype("int32"), "n": lengths.astype("int32")}
-    )
-
-
 def _as_delta(
     key: str, component: "BaseComponent", payload: dict[str, Any], data_hash: str
 ) -> dict[str, Any]:
     """The payload to send, with the tables Vue mostly holds already as deltas.
 
-    A component lists such tables in ``_delta_tables`` (e.g. a heatmap whose data
-    grows while an acquisition runs). Each is replaced by ``<name>__src``, where
-    each row of the new table comes from (the index of the row Vue holds that
-    equals it, or -(j + 1) for row j of ``<name>__add``) as runs (_source_runs),
-    and ``<name>__add``, the new rows. Vue rebuilds the table in the same order from the rows it holds, so the
-    result equals a full send. ``_delta`` names the hash Vue must hold; one that
-    holds other data asks for the full payload again (_requestData).
+    See ``core.payload.as_delta``. A rerun forgets the data sent in the run it
+    ends (_rerun), as its message may never arrive, so the sent hash can be older
+    than the data Vue holds, or None; as_delta then builds on a version Vue
+    keeps, and Vue asks for the data when it holds none of them. That request,
+    or a remounted view, clears these versions with the sent hashes, so the next
+    payload goes in full. (Vue's echoed hash is not used: it can be older than
+    the data it holds.)
     """
     names = getattr(component, "_delta_tables", ())
     if not names:
         return payload
     held_all = st.session_state.setdefault(_HELD_TABLES_KEY, {})
-    # The tables of the data sent to this view, by hash, newest last; Vue
-    # keeps as many versions. A rerun forgets the data sent in the run it ends
-    # (_rerun), as its message may never arrive, so the sent hash can be older
-    # than the data Vue holds, or None. The base is therefore the data itself
-    # if it was sent before (sent again after a rerun, or a zoom undone: no rows
-    # added), else the data sent last, else the newest version sent. Vue ignores
-    # data it holds, rebuilds a delta from a version it keeps, and asks for the
-    # data when it holds none of them. That request, or a remounted view, clears
-    # these versions with the sent hashes, so the next payload goes in full.
-    # (Vue's echoed hash is not used: it can be older than the data it holds.)
-    versions = held_all.get(key, {})
     sent = st.session_state.get(_SENT_HASH_KEY, {}).get(key)
-    if data_hash in versions:
-        base = data_hash
-    elif sent in versions:
-        base = sent
-    else:
-        base = next(reversed(versions), None)
-    held = versions.get(base) if base is not None else None
-    out = dict(payload)
-    tables = {}
-    sent_as_delta = []
-    for name in names:
-        df = payload.get(name)
-        if not isinstance(df, pd.DataFrame):
-            continue
-        columns = [str(c) for c in df.columns]
-        hashes = _row_hashes(df)
-        tables[name] = (columns, hashes)
-        before = held["tables"].get(name) if held is not None else None
-        if before is None or before[0] != columns or len(df) < _DELTA_MIN_ROWS:
-            continue
-        sources, is_new = _row_sources(before[1], hashes)
-        if is_new.sum() > _DELTA_MAX_NEW_FRACTION * len(df):
-            continue
-        del out[name]
-        out[f"{name}__src"] = _source_runs(sources)
-        out[f"{name}__add"] = df[is_new].reset_index(drop=True)
-        sent_as_delta.append(name)
-        if _DEBUG_STATE_SYNC:
-            _logger.warning(
-                f"[Bridge:{key}] delta {name}: {int(is_new.sum())} of {len(df)} "
-                f"rows new, {len(before[1]) - int((sources >= 0).sum())} dropped"
-            )
-    if sent_as_delta:
-        out["_delta"] = {"base": base, "tables": sent_as_delta}
-    if tables:
-        versions = {h: v for h, v in versions.items() if h != data_hash}
-        versions[data_hash] = {"tables": tables}
-        held_all[key] = dict(list(versions.items())[-_DELTA_VERSIONS:])
+    out, versions = as_delta(payload, names, held_all.get(key, {}), sent, data_hash)
+    if versions:
+        held_all[key] = versions
     else:
         held_all.pop(key, None)
+    if _DEBUG_STATE_SYNC and "_delta" in out:
+        _logger.warning(f"[Bridge:{key}] delta {out['_delta']}")
     return out
 
 
@@ -891,9 +796,44 @@ def _sent_this_run() -> dict[str, Any]:
     run = getattr(ctx, "cursors", None)
     entry = st.session_state.get(_RUN_SENT_KEY)
     if entry is None or entry[0] is not run:
-        entry = (run, {})
+        if entry is not None and len(entry) > 2 and entry[2] == "deferring":
+            # The last run stopped inside defer_reruns(): a click in another
+            # view started this one, which dropped the messages of that run
+            # not delivered yet. Its data counts as not sent, so this run
+            # sends it again rather than only its hash, which would make the
+            # views that missed it ask for it and rerun once more.
+            _forget_sent(entry[1])
+        entry = (run, {}, "")
         st.session_state[_RUN_SENT_KEY] = entry
     return entry[1]
+
+
+def _mark_run(status: str) -> None:
+    """Note how far this run got in defer_reruns() ("deferring", "done")."""
+    _sent_this_run()
+    run, sent, _ = st.session_state[_RUN_SENT_KEY]
+    st.session_state[_RUN_SENT_KEY] = (run, sent, status)
+
+
+def _awaiting_filter(component: Any, state: dict[str, Any]) -> bool:
+    """Whether a filter of the component has no value and no default."""
+    filters = getattr(component, "_filters", None) or {}
+    filter_defaults = getattr(component, "_filter_defaults", None) or {}
+    return any(
+        state.get(identifier) is None and identifier not in filter_defaults
+        for identifier in filters
+    )
+
+
+def _forget_sent(sent_this_run: dict[str, Any]) -> None:
+    """Restore the sent hashes to what they were before a run's sends."""
+    sent = st.session_state.get(_SENT_HASH_KEY, {})
+    for key, before in sent_this_run.items():
+        if before is None:
+            sent.pop(key, None)
+        else:
+            sent[key] = before
+    sent_this_run.clear()
 
 
 def _record_sent(key: str, data_hash: str) -> None:
@@ -910,35 +850,133 @@ def _rerun() -> None:
     the browser yet, so the data sent in this run may never arrive. The next
     run sends it again; a view that got it already does not parse it twice.
     """
-    sent = st.session_state.get(_SENT_HASH_KEY, {})
-    for key, before in _sent_this_run().items():
-        if before is None:
-            sent.pop(key, None)
-        else:
-            sent[key] = before
-    _sent_this_run().clear()
+    _forget_sent(_sent_this_run())
     st.rerun()
+
+
+def _view_messages(value: Any) -> tuple[Any, list[dict[str, Any]]]:
+    """The ``seq`` and the valid protocol messages of a value a view sent.
+
+    The Streamlit host sends ``{"seq", "messages", "frameHeight"}``; a message
+    that is not valid under the protocol is logged and left out.
+    """
+    if not isinstance(value, dict) or not isinstance(value.get("messages"), list):
+        return None, []
+    messages = []
+    for message in value["messages"]:
+        try:
+            messages.append(validate_to_engine(message))
+        except ProtocolError as err:
+            _logger.warning(f"[Bridge] ignored a message from a view: {err}")
+    return value.get("seq"), messages
+
+
+def _apply_selects(
+    key: str,
+    state_manager: "StateManager",
+    seq: Any,
+    messages: list[dict[str, Any]],
+    annotations: bool = False,
+) -> bool:
+    """Apply the select messages of value ``seq`` once; return whether the
+    state changed. With ``annotations``, store its annotate messages too."""
+    applied = st.session_state.setdefault(_APPLIED_SELECTS_KEY, {})
+    if seq is None or applied.get(key) == seq:
+        return False
+    applied[key] = seq
+    changed = False
+    for message in messages:
+        if message["type"] == "select":
+            if state_manager.apply_changes(message["changes"], message["base"]):
+                changed = True
+        elif annotations and message["type"] == "annotate":
+            _store_component_annotations(
+                key, decode_annotations(message["annotations"])
+            )
+    return changed
 
 
 def _apply_new_vue_values() -> None:
     """
-    Apply the values Vue sent since the last run, for the components rendered
-    inside defer_reruns(), before any of them renders.
+    Apply the selections and annotations views sent since the last run, before
+    any of them renders.
 
-    Streamlit returns a component's last value on every run, so only a value
-    that differs from the one applied last is new. Applying it again in Phase 3
-    of the component's render then changes nothing.
+    Each value is applied once (by its ``seq``); its other messages are applied
+    in Phase 3 of the component's render. Storing the annotations now lets the
+    components that read them, drawn after or before the view that sent them,
+    read the new ones in this run.
     """
     from ..core.state import StateManager
 
     deferred = st.session_state.get(_DEFERRED_COMPONENTS_KEY, {})
-    for key, (session_key, applied) in list(deferred.items()):
-        value = st.session_state.get(key) if key in st.session_state else None
-        if not isinstance(value, dict) or value == applied:
+    for key, session_key in list(deferred.items()):
+        if isinstance(session_key, tuple):  # stored by an earlier version
+            session_key = session_key[0]
+        if key not in st.session_state or session_key not in st.session_state:
             continue
-        deferred[key] = (session_key, value)
-        if session_key in st.session_state:
-            StateManager(session_key).update_from_vue(dict(value))
+        seq, messages = _view_messages(st.session_state.get(key))
+        _apply_selects(key, StateManager(session_key), seq, messages, annotations=True)
+
+
+def _fragment_run(ctx: Any) -> bool:
+    """Whether the current run is a fragment's (st.fragment), which draws only
+    some of the page's views."""
+    return bool(getattr(ctx, "fragment_ids_this_run", None))
+
+
+def _begin_run() -> dict[str, tuple[str, dict[str, Any]]]:
+    """The views drawn in this run so far (see _RUN_VIEWS_KEY).
+
+    Called before the first view of a run draws (and before a component reads
+    annotations): it applies what every view sent since the last run, so a click
+    is seen by all views of the run, those drawn before the clicked one too,
+    and costs no rerun. A fragment's run leaves that to Phase 3, which reruns
+    the whole page for a change, as the views outside the fragment are not
+    drawn again.
+    """
+    from streamlit.runtime.scriptrunner import get_script_run_ctx
+
+    ctx = get_script_run_ctx()
+    run = getattr(ctx, "cursors", None)  # a new dict every run (_sent_this_run)
+    entry = st.session_state.get(_RUN_VIEWS_KEY)
+    if entry is not None and entry[0] is run:
+        return entry[1]
+    views: dict[str, tuple[str, dict[str, Any]]] = {}
+    st.session_state[_RUN_VIEWS_KEY] = (run, views)
+    if not _fragment_run(ctx):
+        _apply_new_vue_values()
+    return views
+
+
+def _stale_views(views: dict[str, tuple[str, dict[str, Any]]]) -> bool:
+    """Whether a view drawn in this run was sent a state that has changed since.
+
+    Every view is sent the whole selection state, so it is out of date once the
+    state changed after it drew (e.g. a table drawn below it selected its first
+    row). A change made before a view drew it sees: no rerun for that one.
+    """
+    from ..core.state import StateManager
+
+    current: dict[str, dict[str, Any]] = {}
+    for session_key, sent in views.values():
+        if session_key not in current:
+            current[session_key] = StateManager(session_key).get_state_for_vue()
+        if current[session_key] != sent:
+            return True
+    return False
+
+
+def get_component_annotations(component_key: str | None) -> pl.DataFrame | None:
+    """The annotations view ``component_key`` sent, as a DataFrame, or None.
+
+    Read in a run, they include those its view sent since the last run (see
+    _begin_run), also when the reader is drawn before that view.
+    """
+    from streamlit.runtime.scriptrunner import get_script_run_ctx
+
+    if get_script_run_ctx(suppress_warning=True) is not None:
+        _begin_run()
+    return _core_get_component_annotations(component_key)
 
 
 @contextlib.contextmanager
@@ -946,31 +984,110 @@ def defer_reruns() -> Iterator[None]:
     """
     Render several components with at most one rerun, after the last of them.
 
-    A component whose selection or data changed reruns the script so that every
-    component gets the new state. Rendered one after another, each component
-    that only now sees a new selection (e.g. the views of a table that was just
-    clicked) reruns the script again, so one click can cost one rerun per
-    component. Inside this block they all render first, with the state updated
-    in place, and the script reruns once at the end if any of them asked for it.
-
-    A click in one of them is applied before any of them renders, so the
-    components rendered before the clicked one see it too, and the click costs
-    no rerun at all unless preparing the data changes the state again.
+    Without this block a click already costs no rerun: it is applied before the
+    first view draws, and each view computes the data for the new state in the
+    same run. A component that changes the state while drawing (e.g. a table
+    that selects its first row once a filter changed) makes the views drawn
+    before it out of date, and reruns the script at once. Inside this block the
+    remaining components draw first, with the state updated in place, and the
+    script reruns once at the end, so a chain of such changes costs one rerun.
 
     Example:
         with defer_reruns():
             table(key="table", state_manager=state_manager)
             plot(key="plot", state_manager=state_manager)
     """
+    if _deferred_rerun.get() is not None:
+        # Inside another defer_reruns() (a page drawing a grid that defers its
+        # own reruns): the outer block reruns once for both
+        yield
+        return
     _apply_new_vue_values()
+    _mark_run("deferring")
     pending = [False]
     token = _deferred_rerun.set(pending)
     try:
         yield
     finally:
         _deferred_rerun.reset(token)
+    # Reached only when the block was not stopped by a rerun the browser asked for
+    _mark_run("done")
     if pending[0]:
         _rerun()
+
+
+def _css_class(key: str) -> str:
+    """The class Streamlit gives the element of a widget with ``key``."""
+    import re
+
+    return "st-key-" + re.sub(r"[^a-zA-Z0-9_-]", "-", key.strip())
+
+
+def _reserve_space(key: str, height: int | None) -> None:
+    """Keep the component's place at its last (else its given) height while
+    its frame has not drawn yet.
+
+    Streamlit gives a component's frame no height until its view has loaded
+    and reports one, so every component drawn would first take no space and
+    then push the page down. A style-only ``st.html`` takes no space itself.
+    """
+    reserve = st.session_state.get(_FRAME_HEIGHTS_KEY, {}).get(key) or height
+    if not reserve:
+        return
+    css = _css_class(key)
+    st.html(
+        f"<style>.{css}:has(iframe[height='0']), .{css}:not(:has(iframe))"
+        f" {{ min-height: {int(reserve)}px; }}</style>"
+    )
+
+
+def _render_message(
+    key: str,
+    component: "BaseComponent",
+    component_args: dict[str, Any],
+    data_payload: dict[str, Any],
+    state: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The protocol's render message for a view, and its tables.
+
+    Streamlit carries DataFrame arguments as Arrow itself, so the tables go
+    beside the message as ``table__<name>`` and ``source__<name>`` (a delta
+    table's source runs), and the message's ``arrow`` fields stay empty. It
+    serializes the other values too, as before: they are passed as they are.
+    """
+    tables: dict[str, Any] = {}
+
+    def beside(kind: str, name: str, frame: Any) -> dict[str, str]:
+        tables[f"{kind}__{name}"] = frame
+        return {"arrow": ""}
+
+    payload = {
+        k: v
+        for k, v in data_payload.items()
+        if k not in ("selection_store", "hash", "dataChanged", "awaitingFilter")
+    }
+    data_hash = data_payload.get("hash") or ""
+    if data_payload.get("awaitingFilter"):
+        data: dict[str, Any] = {"status": "awaitingFilter"}
+    elif data_payload.get("dataChanged"):
+        data = view_data(payload, data_hash, beside, keep)
+    elif data_hash:
+        # Data the view holds; values sent along that the hash leaves out
+        data = {"status": "unchanged", "hash": data_hash}
+        if payload:
+            data["values"] = view_data(payload, data_hash, beside, keep)["values"]
+    else:
+        data = {"status": "loading"}
+    message = {
+        "type": "render",
+        "view": key,
+        "args": view_args(component, component_args, keep),
+        "selection": selection_state(str(state.get("id")), state),
+        "data": data,
+    }
+    if _DEBUG_STATE_SYNC:
+        validate_to_view(message)
+    return message, tables
 
 
 def render_component(
@@ -1022,6 +1139,10 @@ def _render_component(
         The value returned by the Vue component
     """
     # === PHASE 0: Generate key and get component info ===
+    from streamlit.runtime.scriptrunner import get_script_run_ctx
+
+    run_views = _begin_run()
+    fragment_run = _fragment_run(get_script_run_ctx())
     if key is None:
         interactivity_str = json.dumps(component._interactivity or {}, sort_keys=True)
         key = f"svc_{component._cache_id}_{hashlib.md5(interactivity_str.encode()).hexdigest()[:8]}"
@@ -1031,18 +1152,23 @@ def _render_component(
     component_args = component._get_component_args()
     if height is not None:
         component_args["height"] = height
+    help_text = getattr(component, "_help", None)
+    if help_text:
+        component_args["help"] = help_text
+    toolbar_settings = getattr(component, "_toolbar_settings", None)
+    if toolbar_settings:
+        component_args["toolbarSettings"] = toolbar_settings
+    # Which views full screen can show beside this one (core/panel.py)
+    component_args["panel"] = panel_args(component, key)
 
     # Batch resend: if any component requested data in previous run, clear ALL hashes
     if st.session_state.get(_BATCH_RESEND_KEY):
-        st.session_state[_VUE_ECHOED_HASH_KEY] = {}
         st.session_state[_SENT_HASH_KEY] = {}
         st.session_state.pop(_HELD_TABLES_KEY, None)
         _sent_this_run().clear()
         st.session_state.pop(_BATCH_RESEND_KEY, None)
 
     # Initialize hash cache in session state if needed
-    if _VUE_ECHOED_HASH_KEY not in st.session_state:
-        st.session_state[_VUE_ECHOED_HASH_KEY] = {}
     if _SENT_HASH_KEY not in st.session_state:
         st.session_state[_SENT_HASH_KEY] = {}
 
@@ -1052,9 +1178,9 @@ def _render_component(
     # earlier one does not count, and its data requests are numbered from 1 again.
     if key not in st.session_state:
         st.session_state[_SENT_HASH_KEY].pop(key, None)
-        st.session_state[_VUE_ECHOED_HASH_KEY].pop(key, None)
         st.session_state.get(_HELD_TABLES_KEY, {}).pop(key, None)
-        st.session_state.get(_HANDLED_REQUESTS_KEY, {}).pop(key, None)
+        st.session_state.get(_HANDLED_VALUES_KEY, {}).pop(key, None)
+        st.session_state.get(_APPLIED_SELECTS_KEY, {}).pop(key, None)
 
     # === PHASE 1: Get CACHED data from previous render ===
     cache = _get_component_cache()
@@ -1085,11 +1211,9 @@ def _render_component(
     # - Now: Only send if cache matches current state AND annotation state matches
     cache_valid = False
     # Components rendered before this one have not seen the initial selection.
-    # Without defer_reruns() the cache miss below reruns anyway; with it, a
-    # prefetched payload would not, so the selection asks for the rerun itself.
-    prefetch_changed_state = (
-        initial_selection_changed and _deferred_rerun.get() is not None
-    )
+    # A prefetched payload below sends no rerun of its own, so the selection
+    # asks for one itself (in a fragment's run; elsewhere _stale_views sees it)
+    prefetch_changed_state = initial_selection_changed
     current_ann_hash = _compute_annotation_hash(component)
 
     if cached_entry is not None:
@@ -1113,7 +1237,18 @@ def _render_component(
             )
 
     # Build payload - only send data if cache is valid for current state
-    if (
+    if _awaiting_filter(component, initial_state):
+        # A required filter has no value yet (nothing picked upstream): there is
+        # no data to send, and the view must not ask for any. A cache miss
+        # (hash "") made it ask, and each request reran the page and resent
+        # every other view's data.
+        data_payload = {
+            "selection_store": initial_state,
+            "hash": "awaiting_filter",
+            "dataChanged": False,
+            "awaitingFilter": True,
+        }
+    elif (
         cache_valid
         and st.session_state[_SENT_HASH_KEY].get(key) == cached_hash
         and not _asks_vue_to_act(cached_data)
@@ -1155,18 +1290,35 @@ def _render_component(
     elif (
         prefetched := _prefetch(component, component_id, state_manager, initial_state)
     ) is not None:
-        # Inside defer_reruns(): the data for the current state, computed now
-        # and sent in this run rather than after the rerun
+        # The data for the current state, computed now and sent in this run
+        # rather than after a rerun
         prefetched_data, prefetched_hash, auto_selected = prefetched
         prefetch_changed_state = prefetch_changed_state or auto_selected
         initial_state = state_manager.get_state_for_vue()
-        data_payload = {
-            **prefetched_data,
-            "selection_store": initial_state,
-            "hash": prefetched_hash,
-            "dataChanged": True,
-            "awaitingFilter": False,
-        }
+        if st.session_state[_SENT_HASH_KEY].get(key) == prefetched_hash and not any(
+            k in prefetched_data for k in _NAVIGATION_KEYS
+        ):
+            # The new state left the data as it was (a click in this table
+            # selects a row on the page it shows): the view holds it already
+            data_payload = {
+                "selection_store": initial_state,
+                "hash": prefetched_hash,
+                "dataChanged": False,
+                "awaitingFilter": False,
+                **(
+                    {"_plotConfig": prefetched_data["_plotConfig"]}
+                    if "_plotConfig" in prefetched_data
+                    else {}
+                ),
+            }
+        else:
+            data_payload = {
+                **prefetched_data,
+                "selection_store": initial_state,
+                "hash": prefetched_hash,
+                "dataChanged": True,
+                "awaitingFilter": False,
+            }
         cache_valid = True
     else:
         # Cache MISS (no cache, or state mismatch) - don't send stale data
@@ -1192,19 +1344,16 @@ def _render_component(
     if callable(state_args):
         component_args.update(state_args(initial_state))
 
-    # Component layout: [[{componentArgs: {...}}]]
-    components = [[{"componentArgs": component_args}]]
-
     # === PHASE 2: Call vue_func to get Vue's request ===
     vue_func = get_vue_component_function()
 
-    kwargs = {
-        "components": components,
-        "key": key,
-        **data_payload,
-    }
+    message, tables = _render_message(
+        key, component, component_args, data_payload, initial_state
+    )
+    kwargs = {"key": key, "message": message, **tables}
     if height is not None:
         kwargs["height"] = height
+    _reserve_space(key, height)
 
     if _DEBUG_STATE_SYNC:
         _logger.warning(
@@ -1212,71 +1361,63 @@ def _render_component(
         )
 
     result = vue_func(**kwargs)
+    run_views[key] = (state_manager._session_key, initial_state)
+    if isinstance(result, dict):
+        frame_height = result.get("frameHeight")
+        if isinstance(frame_height, (int, float)) and frame_height > 0:
+            st.session_state.setdefault(_FRAME_HEIGHTS_KEY, {})[key] = int(frame_height)
 
-    # === PHASE 3: Apply Vue's request FIRST ===
+    # === PHASE 3: Apply what the view sent FIRST ===
+    # (or: a selection made in Phase 1 still needs its rerun)
     state_changed = prefetch_changed_state
-    if result is not None:
-        # Debug logging: what we received from Vue
+    # Reruns whatever the state: the view lacks data, or what other components
+    # read changed in a way the state does not show
+    must_rerun = False
+    # Registered before the view sent anything, so its first value (a click) is
+    # applied before the page renders, like any later one
+    st.session_state.setdefault(_DEFERRED_COMPONENTS_KEY, {})[key] = (
+        state_manager._session_key
+    )
+    seq, messages = _view_messages(result)
+    handled = st.session_state.setdefault(_HANDLED_VALUES_KEY, {})
+    if seq is not None and handled.get(key) != seq:
+        # Streamlit returns the view's last value on every run: each is applied
+        # once. The select messages may have been applied by defer_reruns().
+        handled[key] = seq
         if _DEBUG_STATE_SYNC:
-            vue_counter = result.get("counter")
-            vue_keys = [k for k in result.keys() if not k.startswith("_")]
             _logger.warning(
-                f"[Bridge:{component._cache_id}] Phase3: Received counter={vue_counter}, "
-                f"keys={vue_keys}, _requestData={result.get('_requestData', False)}"
+                f"[Bridge:{component._cache_id}] Phase3: value {seq}: "
+                f"{[m['type'] for m in messages]}"
             )
-
-        # Store Vue's echoed hash
-        vue_hash = result.get("_vueDataHash")
-        if vue_hash is not None:
-            st.session_state[_VUE_ECHOED_HASH_KEY][key] = vue_hash
-
-        # Apply Vue's state update FIRST - this is the key fix!
-        # (or: a selection made in Phase 1 still needs its rerun)
-        if state_manager.update_from_vue(dict(result)):
+        if _apply_selects(key, state_manager, seq, messages):
             state_changed = True
-        if _deferred_rerun.get() is not None:
-            st.session_state.setdefault(_DEFERRED_COMPONENTS_KEY, {})[key] = (
-                state_manager._session_key,
-                result,
-            )
-
-        # An action the view sent (e.g. a file the user chose). Streamlit returns
-        # the last value on every run, so each one (by its nonce) is applied once.
-        event = result.get("_event")
-        if isinstance(event, dict) and event.get("nonce") is not None:
-            handled_events = st.session_state.setdefault(_HANDLED_EVENTS_KEY, {})
-            if handled_events.get(key) != event["nonce"]:
-                handled_events[key] = event["nonce"]
-                if component._handle_event(event):
-                    state_changed = True
-
-        # Check if Vue is requesting data resend
-        # The data is only sent with the next render, which this run has passed:
-        # rerun, or a view that missed its data keeps waiting for it. Streamlit
-        # returns the last value Vue sent on every run, so each request (Vue
-        # numbers them) is acted on once; else every run would rerun again.
-        request = result.get("_requestData", False)
-        handled = st.session_state.setdefault(_HANDLED_REQUESTS_KEY, {})
-        if request is True:
-            st.session_state[_BATCH_RESEND_KEY] = True
-        elif request and handled.get(key) != request:
-            handled[key] = request
-            st.session_state[_BATCH_RESEND_KEY] = True
-            state_changed = True
+        for message in messages:
+            if message["type"] == "request":
+                # The view lacks its data. It goes out with the next render,
+                # which this run has passed: rerun, with every view's data
+                st.session_state[_BATCH_RESEND_KEY] = True
+                must_rerun = True
+            elif message["type"] == "event":
+                # An action the view sent (e.g. a file the user chose)
+                event = message["event"]
+                handled_events = st.session_state.setdefault(_HANDLED_EVENTS_KEY, {})
+                if handled_events.get(key) != message["nonce"]:
+                    handled_events[key] = message["nonce"]
+                    if component._handle_event(event):
+                        must_rerun = True
+            elif message["type"] == "annotate":
+                # Annotations other components read (e.g. a sequence view's
+                # fragments): a change reruns only if someone reads them
+                annotations = decode_annotations(message["annotations"])
+                if _store_component_annotations(key, annotations):
+                    must_rerun = True
 
     # === PHASE 4: Get UPDATED state and prepare data ===
     # Now state reflects Vue's request (e.g., new page number after click)
     state = state_manager.get_state_for_vue()
 
     # Check if component has required filters without values
-    filters = getattr(component, "_filters", None) or {}
-    filter_defaults = getattr(component, "_filter_defaults", None) or {}
-
-    awaiting_filter = False
-    for identifier in filters.keys():
-        if state.get(identifier) is None and identifier not in filter_defaults:
-            awaiting_filter = True
-            break
+    awaiting_filter = _awaiting_filter(component, state)
 
     # === Validate interactivity selections BEFORE preparing data ===
     # When filter changes, the current selection may no longer exist
@@ -1363,7 +1504,7 @@ def _render_component(
         # This handles cross-component filter changes where the affected component
         # needs to receive updated data (e.g., new total_rows/total_pages).
         if not cache_valid:
-            state_changed = True
+            must_rerun = True
             if _DEBUG_STATE_SYNC:
                 _logger.warning(
                     f"[Bridge:{component._cache_id}] Phase5: Cache was invalid, "
@@ -1384,36 +1525,16 @@ def _render_component(
                     f"filter_state includes {pagination_key}={pagination_val}"
                 )
 
-    # Handle annotations from Vue (e.g., from SequenceView)
-    if result is not None:
-        annotations = result.get("_annotations")
-        annotations_changed = False
-
-        if annotations is not None:
-            peak_ids = annotations.get("peak_id", [])
-            new_hash = hash(tuple(peak_ids)) if peak_ids else 0
-
-            ann_hash_key = f"_svc_ann_hash_{key}"
-            old_hash = st.session_state.get(ann_hash_key)
-
-            if old_hash != new_hash:
-                annotations_changed = True
-                st.session_state[ann_hash_key] = new_hash
-
-            _store_component_annotations(key, annotations)
-        else:
-            ann_hash_key = f"_svc_ann_hash_{key}"
-            if st.session_state.get(ann_hash_key) is not None:
-                annotations_changed = True
-                st.session_state[ann_hash_key] = None
-            _store_component_annotations(key, None)
-
-        if annotations_changed:
-            state_changed = True
-
-    # === PHASE 6: Rerun if state changed ===
-    # This will send the UPDATED data (now in cache) to Vue
-    if state_changed:
+    # === PHASE 6: Rerun if a view drawn in this run is out of date ===
+    # This will send the UPDATED data (now in cache) to Vue. A state change only
+    # reruns when a view drawn so far did not see it; the views drawn after this
+    # one see it in this run. A fragment's run reruns for any change, for the
+    # views outside the fragment.
+    if fragment_run:
+        rerun = must_rerun or state_changed
+    else:
+        rerun = must_rerun or _stale_views(run_views)
+    if rerun:
         if _DEBUG_STATE_SYNC:
             _logger.warning(
                 f"[Bridge:{component._cache_id}] Phase6: RERUN triggered, "
@@ -1430,45 +1551,3 @@ def _render_component(
         )
 
     return result
-
-
-def _hash_data(data: dict[str, Any]) -> str:
-    """
-    Compute hash of data payload for change detection.
-
-    Uses efficient hashing based on shape and samples for DataFrames,
-    avoiding full data serialization.
-
-    Args:
-        data: The data dict to hash
-
-    Returns:
-        SHA256 hash string
-    """
-    from ..preprocessing.filtering import (
-        compute_dataframe_hash,
-        compute_pandas_dataframe_hash,
-    )
-
-    hash_parts = []
-    for key, value in sorted(data.items()):
-        # Skip internal metadata but NOT dynamic annotation columns or pagination
-        if (
-            key.startswith("_")
-            and not key.startswith("_dynamic")
-            and not key.startswith("_pagination")
-        ):
-            continue
-        if isinstance(value, pd.DataFrame):
-            # Hash pandas directly. Converting to polars first crashes the interpreter
-            # when two renders overlap -- see compute_pandas_dataframe_hash.
-            hash_parts.append(f"{key}:{compute_pandas_dataframe_hash(value)}")
-        elif isinstance(value, pl.DataFrame):
-            hash_parts.append(f"{key}:{compute_dataframe_hash(value)}")
-        elif isinstance(value, (list, dict)):
-            # For small data, use string repr
-            hash_parts.append(f"{key}:{hash(str(value)[:1000])}")
-        else:
-            hash_parts.append(f"{key}:{hash(str(value))}")
-
-    return hashlib.sha256("|".join(hash_parts).encode()).hexdigest()

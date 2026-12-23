@@ -5,7 +5,9 @@ from .deconvolved_spectrum import DeconvolvedSpectrum
 from .heatmap import Heatmap
 from .lineplot import LinePlot
 from .mirrorplot import MirrorPlot
+from .oligomer_table import OligomerTable
 from .pca import PCAPlot
+from .peak_map import PeakMap
 from .plot3d import Plot3D
 from .protein_sequence_view import ProteinSequenceView, pyopenms_modification_library
 from .protein_structure_view import ProteinStructureView
@@ -17,6 +19,7 @@ __all__ = [
     "Table",
     "LinePlot",
     "Heatmap",
+    "PeakMap",
     "ClusteredHeatmap",
     "VolcanoPlot",
     "MirrorPlot",
@@ -27,4 +30,5 @@ __all__ = [
     "ProteinSequenceView",
     "pyopenms_modification_library",
     "ProteinStructureView",
+    "OligomerTable",
 ]
