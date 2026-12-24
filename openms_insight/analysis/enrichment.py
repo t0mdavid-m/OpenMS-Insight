@@ -4,14 +4,32 @@ import numpy as np
 import pandas as pd
 import polars as pl
 
-try:
-    import mygene
-    import plotly.express as px
-except ImportError as exc:
-    raise ImportError(
-        "GO enrichment requires the optional 'analysis' extra:\n"
-        "    pip install openms-insight[analysis]"
-    ) from exc
+# mygene and plotly.express take about half a second to import together, and
+# only fetching annotations and drawing the bar chart need them: building a term
+# index or testing terms from annotations a page already holds does not. They
+# are imported where they are used, so importing this module does not pay for them.
+
+
+def _mygene():
+    try:
+        import mygene
+    except ImportError as exc:
+        raise ImportError(_EXTRA_MESSAGE) from exc
+    return mygene
+
+
+def _plotly_express():
+    try:
+        import plotly.express as px
+    except ImportError as exc:
+        raise ImportError(_EXTRA_MESSAGE) from exc
+    return px
+
+
+_EXTRA_MESSAGE = (
+    "GO enrichment requires the optional 'analysis' extra:\n"
+    "    pip install openms-insight[analysis]"
+)
 
 GO_CATEGORIES = ("BP", "CC", "MF")
 GO_CATEGORY_NAMES = {
@@ -272,7 +290,7 @@ def fetch_go_annotations(accessions, mygene_client=None):
     columns = ["query"] + [f"{t}_terms" for t in GO_CATEGORIES]
     if not clean:
         return pd.DataFrame(columns=columns)
-    client = mygene_client or mygene.MyGeneInfo()
+    client = mygene_client or _mygene().MyGeneInfo()
     res_list = client.querymany(
         clean, scopes="uniprot", fields="go", as_dataframe=False, verbose=False
     )
@@ -390,7 +408,7 @@ def run_go_category(res_go, fg_set, bg_set, go_type):
     df = df.sort_values("p_value").head(20)
 
     # Generate dynamic Plotly bar figure
-    fig = px.bar(
+    fig = _plotly_express().bar(
         df,
         x="-log10(p)",
         y="GO_Term",
@@ -478,7 +496,7 @@ def calculate_go_enrichment(
         return "insufficient_proteins", len(fg_ids)
 
     # 3. Fetch data from MyGene.info
-    mg = mygene.MyGeneInfo()
+    mg = _mygene().MyGeneInfo()
     res_list = mg.querymany(bg_ids, scopes="uniprot", fields="go", as_dataframe=False)
     res_go = pd.DataFrame(res_list)
 
