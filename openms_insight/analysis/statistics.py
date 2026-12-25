@@ -404,7 +404,9 @@ def adjust_fdr_lazy(
             [0, 1]), "BH" (Benjamini-Hochberg step-up procedure, default).
 
     Returns:
-        `quantification_data` with a `p-adj` column added.
+        `quantification_data` with a `p-adj` column added. Rows whose
+        `p-value` is null or NaN were not tested, so they are left out of
+        the number of tests and keep their missing `p-adj`.
 
     Raises:
         ValueError: If `strategy` is not one of the supported values.
@@ -412,24 +414,37 @@ def adjust_fdr_lazy(
     if strategy == "None":
         return quantification_data.with_columns(pl.col("p-value").alias("p-adj"))
 
+    # Rows without a p-value (null or NaN, e.g. a feature missing in a whole
+    # group) are not tests: count and rank only the tested rows.
+    tested = pl.col("p-value").is_not_null() & pl.col("p-value").is_nan().not_()
+    n_tests = tested.sum()
+
     if strategy == "Bonferroni":
         return quantification_data.with_columns(
-            (pl.col("p-value") * pl.col("p-value").count())
-            .clip(0.0, 1.0)
+            pl.when(tested)
+            .then((pl.col("p-value") * n_tests).clip(0.0, 1.0))
+            .otherwise(pl.col("p-value"))
             .alias("p-adj")
         )
 
     elif strategy == "BH":
         return (
             quantification_data.with_row_index("_original_order")
-            .sort("p-value")
+            # Tested rows first, smallest p-value first, so they get ranks 1..n.
+            .sort(
+                [tested.not_(), pl.col("p-value")],
+                nulls_last=True,
+            )
             .with_columns(
                 [
-                    (
+                    pl.when(tested)
+                    .then(
                         pl.col("p-value")
-                        * pl.col("p-value").count()
-                        / (pl.int_range(1, pl.col("p-value").count() + 1))
-                    ).alias("_raw_bh")
+                        * n_tests
+                        / pl.int_range(1, pl.len() + 1, dtype=pl.Int64)
+                    )
+                    .otherwise(pl.col("p-value"))
+                    .alias("_raw_bh")
                 ]
             )
             .with_columns(
